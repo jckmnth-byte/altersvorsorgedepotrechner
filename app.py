@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 from collections import deque
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -13,15 +14,18 @@ import streamlit as st
 
 
 # =============================================================================
-# KONSTANTEN & HARMONISCHES FARBSCHEMA (OHNE EMOJIS)
+# KONSTANTEN & DARK-MODE-FARBSCHEMA (OHNE EMOJIS)
 # =============================================================================
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_EXCEL = BASE_DIR / "msci_world_timeseries.xlsx"
 
+# Gesetzliche Ertragsanteilstabelle (§ 22 Nr. 1 Satz 3 Buchst. a Doppelbuchst. bb EStG)
 ERTRAGSANTEIL_TABELLE: Dict[int, float] = {
+    55: 0.26, 56: 0.26, 57: 0.25, 58: 0.24, 59: 0.23,
     60: 0.22, 61: 0.22, 62: 0.21, 63: 0.20, 64: 0.19,
-    65: 0.18, 66: 0.18, 67: 0.17, 68: 0.16, 69: 0.15, 70: 0.15,
+    65: 0.18, 66: 0.18, 67: 0.17, 68: 0.16, 69: 0.15,
+    70: 0.15, 71: 0.14, 72: 0.13, 73: 0.13, 74: 0.12, 75: 0.11,
 }
 
 STRATEGIEN_REIHENFOLGE: List[str] = [
@@ -32,12 +36,13 @@ STRATEGIEN_REIHENFOLGE: List[str] = [
     "HARF22 Bruttopolice",
 ]
 
+# Helle, klar unterscheidbare Kurvenfarben fuer Dark Mode
 COLORS: Dict[str, str] = {
-    "Hybrid (Altersvorsorgedepot und ETF)": "#0F766E",
-    "Freies ETF-Depot": "#C26D1F",
-    "Altersvorsorgedepot komplett": "#2563EB",
-    "Schicht 3 Nettopolice": "#6D28D9",
-    "HARF22 Bruttopolice": "#BE123C",
+    "Hybrid (Altersvorsorgedepot und ETF)": "#2DD4BF",
+    "Freies ETF-Depot": "#F59E0B",
+    "Altersvorsorgedepot komplett": "#60A5FA",
+    "Schicht 3 Nettopolice": "#A78BFA",
+    "HARF22 Bruttopolice": "#FB7185",
 }
 
 PLOTLY_DASH: Dict[str, str] = {
@@ -61,23 +66,25 @@ PLOTLY_CONFIG: Dict[str, object] = {
 
 
 # =============================================================================
-# CUSTOM CSS (RUHIGES HELLES DESIGN + KLAR LESBARE BUTTONS MIT WEISSER SCHRIFT)
+# CUSTOM CSS (KONSISTENTES DARK-DESIGN MIT HOHEM KONTRAST & TEXTUMBRUCH)
 # =============================================================================
 
 CUSTOM_CSS = """
 <style>
     :root {
-        --page-bg: #F6F8FB;
-        --surface: #FFFFFF;
-        --surface-soft: #F1F5F9;
-        --border-subtle: #DCE3EC;
-        --border-strong: #CBD5E1;
-        --text-primary: #1E293B;
-        --text-secondary: #475569;
-        --accent-navy: #1E3A5F;
+        --page-bg: #0B1120;
+        --surface: #111827;
+        --surface-elevated: #1E293B;
+        --surface-soft: #162032;
+        --border-subtle: #263449;
+        --border-strong: #3B4D68;
+        --text-primary: #F1F5F9;
+        --text-secondary: #CBD5E1;
+        --text-muted: #94A3B8;
         --accent-teal: #0F766E;
-        --accent-teal-dark: #0B5D57;
-        --accent-amber: #B45309;
+        --accent-teal-bright: #14B8A6;
+        --accent-blue: #38BDF8;
+        --accent-amber: #F59E0B;
     }
 
     html, body, .stApp, [data-testid="stAppViewContainer"] {
@@ -96,16 +103,20 @@ CUSTOM_CSS = """
         max-width: 1440px;
     }
 
-    /* Grundtext gezielt stylen (NICHT global auf Buttons ueberschreiben!) */
     .stMarkdown p, .stMarkdown li, [data-testid="stWidgetLabel"] p,
-    [data-testid="stRadio"] label, [data-testid="stCheckbox"] label {
+    [data-testid="stRadio"] label, [data-testid="stCheckbox"] label,
+    [data-testid="stCaptionContainer"] {
         color: var(--text-primary);
     }
 
+    [data-testid="stCaptionContainer"] p {
+        color: var(--text-muted) !important;
+    }
+
     h1 {
-        font-size: 1.75rem !important;
+        font-size: 1.78rem !important;
         font-weight: 700 !important;
-        color: var(--accent-navy) !important;
+        color: #F8FAFC !important;
         letter-spacing: -0.02em;
         border-bottom: 2px solid var(--border-strong);
         padding-bottom: 0.45rem;
@@ -115,31 +126,31 @@ CUSTOM_CSS = """
     h2 {
         font-size: 1.24rem !important;
         font-weight: 650 !important;
-        color: var(--accent-navy) !important;
-        margin-top: 1.45rem !important;
-        margin-bottom: 0.60rem !important;
+        color: #E2E8F0 !important;
+        margin-top: 1.5rem !important;
+        margin-bottom: 0.65rem !important;
         border-bottom: 1px solid var(--border-subtle);
         padding-bottom: 0.28rem;
     }
 
     h3 {
-        font-size: 1.04rem !important;
+        font-size: 1.05rem !important;
         font-weight: 650 !important;
-        color: var(--text-primary) !important;
-        margin-top: 1.0rem !important;
+        color: #F1F5F9 !important;
+        margin-top: 1.05rem !important;
     }
 
-    /* Primary & Secondary Buttons: garantierter hoher Kontrast (weisse Schrift auf tiefem Petrol) */
+    /* Primary & Secondary Buttons: weisse Schrift auf tiefem Petrol */
     .stButton > button[kind="primary"],
     .stButton > button[data-testid="baseButton-primary"],
     button[kind="primary"] {
         background-color: var(--accent-teal) !important;
-        border: 1px solid var(--accent-teal-dark) !important;
+        border: 1px solid var(--accent-teal-bright) !important;
         color: #FFFFFF !important;
-        font-weight: 600 !important;
+        font-weight: 650 !important;
         border-radius: 8px !important;
-        padding: 0.55rem 1.25rem !important;
-        box-shadow: 0 2px 4px rgba(15, 118, 110, 0.20) !important;
+        padding: 0.58rem 1.3rem !important;
+        box-shadow: 0 2px 8px rgba(20, 184, 166, 0.25) !important;
     }
 
     .stButton > button[kind="primary"] *,
@@ -151,28 +162,23 @@ CUSTOM_CSS = """
     .stButton > button[kind="primary"]:hover,
     .stButton > button[data-testid="baseButton-primary"]:hover,
     button[kind="primary"]:hover {
-        background-color: var(--accent-teal-dark) !important;
-        border-color: #084843 !important;
+        background-color: #0D9488 !important;
+        border-color: #2DD4BF !important;
         color: #FFFFFF !important;
     }
 
     .stButton > button[kind="secondary"],
     .stButton > button[data-testid="baseButton-secondary"] {
-        background-color: #FFFFFF !important;
+        background-color: var(--surface-elevated) !important;
         border: 1px solid var(--border-strong) !important;
-        color: var(--accent-navy) !important;
+        color: var(--text-primary) !important;
         font-weight: 600 !important;
         border-radius: 8px !important;
     }
 
-    .stButton > button[kind="secondary"] *,
-    .stButton > button[data-testid="baseButton-secondary"] * {
-        color: var(--accent-navy) !important;
-    }
-
     /* Seitenleiste */
     section[data-testid="stSidebar"] {
-        background-color: #EEF2F7 !important;
+        background-color: #0F172A !important;
         border-right: 1px solid var(--border-subtle) !important;
     }
 
@@ -181,7 +187,6 @@ CUSTOM_CSS = """
         border: 1px solid var(--border-subtle) !important;
         border-radius: 8px !important;
         margin-bottom: 0.55rem !important;
-        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
     }
 
     section[data-testid="stSidebar"] [data-testid="stExpander"] summary,
@@ -196,7 +201,7 @@ CUSTOM_CSS = """
 
     section[data-testid="stSidebar"] [data-testid="stExpander"] summary p {
         font-weight: 600 !important;
-        color: var(--accent-navy) !important;
+        color: #E2E8F0 !important;
     }
 
     section[data-testid="stSidebar"] [data-testid="stSliderTickBarMin"],
@@ -208,7 +213,7 @@ CUSTOM_CSS = """
 
     section[data-testid="stSidebar"] input,
     section[data-testid="stSidebar"] [data-baseweb="select"] > div {
-        background-color: #FFFFFF !important;
+        background-color: var(--surface-elevated) !important;
         color: var(--text-primary) !important;
         border-color: var(--border-strong) !important;
     }
@@ -216,8 +221,8 @@ CUSTOM_CSS = """
     /* Reiter-Navigation */
     .stTabs [data-baseweb="tab-list"] {
         gap: 0.35rem;
-        background-color: var(--surface-soft);
-        padding: 0.35rem;
+        background-color: var(--surface);
+        padding: 0.38rem;
         border-radius: 10px;
         border: 1px solid var(--border-subtle);
         margin-bottom: 1.0rem;
@@ -226,7 +231,7 @@ CUSTOM_CSS = """
 
     .stTabs [data-baseweb="tab"] {
         background-color: transparent !important;
-        color: var(--text-secondary) !important;
+        color: var(--text-muted) !important;
         border-radius: 7px !important;
         padding: 0.5rem 0.95rem !important;
         font-weight: 600 !important;
@@ -235,15 +240,15 @@ CUSTOM_CSS = """
     }
 
     .stTabs [data-baseweb="tab"]:hover {
-        background-color: #E6ECF5 !important;
-        color: var(--accent-navy) !important;
+        background-color: var(--surface-elevated) !important;
+        color: #F8FAFC !important;
     }
 
     .stTabs [aria-selected="true"] {
-        background-color: var(--surface) !important;
-        color: var(--accent-navy) !important;
+        background-color: var(--surface-elevated) !important;
+        color: #2DD4BF !important;
         border: 1px solid var(--border-strong) !important;
-        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
     }
 
     .stTabs [data-baseweb="tab-highlight"] {
@@ -253,7 +258,7 @@ CUSTOM_CSS = """
     /* Responsive KPI-Karten */
     .kpi-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(235px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
         gap: 0.85rem;
         margin: 0.85rem 0 1.2rem 0;
     }
@@ -261,30 +266,31 @@ CUSTOM_CSS = """
     .kpi-card {
         background-color: var(--surface);
         border: 1px solid var(--border-subtle);
-        border-top: 3px solid var(--accent-navy);
+        border-top: 3px solid #60A5FA;
         border-radius: 8px;
         padding: 0.95rem 1.05rem;
-        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
         min-width: 0;
     }
 
     .kpi-card.kpi-winner {
-        border-top: 3px solid var(--accent-teal);
-        background-color: #F4FBF9;
+        border-top: 3px solid #2DD4BF;
+        background-color: #0D2629;
+        border-color: #155E63;
     }
 
     .kpi-label {
         font-size: 0.78rem;
         font-weight: 650;
         color: var(--text-secondary);
-        line-height: 1.3;
+        line-height: 1.35;
         margin-bottom: 0.35rem;
     }
 
     .kpi-value {
         font-size: clamp(1.08rem, 1.35vw, 1.36rem);
         font-weight: 700;
-        color: var(--text-primary);
+        color: #F8FAFC;
         white-space: nowrap;
         line-height: 1.25;
         margin-bottom: 0.25rem;
@@ -292,65 +298,120 @@ CUSTOM_CSS = """
 
     .kpi-sub {
         font-size: 0.80rem;
-        color: var(--text-secondary);
+        color: var(--text-muted);
         line-height: 1.35;
     }
 
     .info-panel {
         background-color: var(--surface);
         border: 1px solid var(--border-subtle);
-        border-left: 4px solid #3B82F6;
+        border-left: 4px solid var(--accent-blue);
         border-radius: 8px;
         padding: 0.95rem 1.15rem;
         margin: 0.75rem 0 1.05rem 0;
         font-size: 0.92rem;
-        line-height: 1.58;
+        line-height: 1.60;
         color: var(--text-primary);
-        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
     }
 
     .step-card {
         background-color: var(--surface);
         border: 1px solid var(--border-subtle);
-        border-left: 4px solid var(--accent-teal);
+        border-left: 4px solid var(--accent-teal-bright);
         border-radius: 8px;
         padding: 0.95rem 1.15rem;
         margin-bottom: 0.80rem;
         font-size: 0.92rem;
-        line-height: 1.60;
+        line-height: 1.62;
         color: var(--text-primary);
-        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
     }
 
     .step-title {
         font-weight: 700;
-        font-size: 0.93rem;
-        color: var(--accent-navy);
+        font-size: 0.94rem;
+        color: #5EEAD4;
         margin-bottom: 0.35rem;
     }
 
     .disclaimer-box {
-        background-color: #FEFCE8;
-        border: 1px solid #FDE68A;
+        background-color: #271E0C;
+        border: 1px solid #78350F;
         border-left: 4px solid var(--accent-amber);
         border-radius: 8px;
         padding: 0.95rem 1.15rem;
         margin-top: 1.1rem;
         font-size: 0.90rem;
-        line-height: 1.58;
-        color: #451A03;
+        line-height: 1.60;
+        color: #FEF3C7;
     }
 
     .legend-box {
-        background-color: var(--surface-soft);
+        background-color: var(--surface);
         border: 1px solid var(--border-subtle);
         border-radius: 8px;
-        padding: 0.85rem 1.10rem;
+        padding: 0.95rem 1.15rem;
         margin-top: 0.60rem;
         margin-bottom: 1.0rem;
-        font-size: 0.87rem;
-        line-height: 1.60;
+        font-size: 0.89rem;
+        line-height: 1.65;
         color: var(--text-secondary);
+    }
+
+    .legend-box b {
+        color: #F8FAFC;
+    }
+
+    /* Erklaerungstabellen mit sauberem Textumbruch */
+    .doc-table-wrap {
+        width: 100%;
+        overflow-x: auto;
+        margin: 0.55rem 0 1.15rem 0;
+        border: 1px solid var(--border-subtle);
+        border-radius: 8px;
+        background-color: var(--surface);
+    }
+
+    table.doc-table {
+        width: 100%;
+        border-collapse: collapse;
+        table-layout: fixed;
+        font-size: 0.89rem;
+        line-height: 1.55;
+        color: var(--text-primary);
+    }
+
+    table.doc-table thead th {
+        background-color: var(--surface-elevated);
+        color: #F8FAFC;
+        font-weight: 700;
+        text-align: left;
+        padding: 0.72rem 0.90rem;
+        border-bottom: 1px solid var(--border-strong);
+        white-space: normal;
+        word-wrap: break-word;
+    }
+
+    table.doc-table tbody td {
+        padding: 0.72rem 0.90rem;
+        border-bottom: 1px solid var(--border-subtle);
+        vertical-align: top;
+        color: var(--text-secondary);
+        white-space: normal;
+        word-wrap: break-word;
+        overflow-wrap: break-word;
+    }
+
+    table.doc-table tbody tr:last-child td {
+        border-bottom: none;
+    }
+
+    table.doc-table tbody tr:nth-child(even) {
+        background-color: #141D2E;
+    }
+
+    table.doc-table tbody td:first-child {
+        color: #F8FAFC;
+        font-weight: 600;
     }
 
     .badge-row {
@@ -361,25 +422,25 @@ CUSTOM_CSS = """
     }
 
     .status-badge {
-        background-color: #FFFFFF;
+        background-color: var(--surface);
         border: 1px solid var(--border-strong);
         border-radius: 999px;
-        padding: 0.22rem 0.72rem;
+        padding: 0.24rem 0.75rem;
         font-size: 0.78rem;
         font-weight: 600;
-        color: var(--accent-navy);
+        color: var(--text-secondary);
     }
 
     .status-badge.active {
-        background-color: #ECFDF5;
-        border-color: #A7F3D0;
-        color: #065F46;
+        background-color: #0F2E2B;
+        border-color: #14B8A6;
+        color: #5EEAD4;
     }
 
     .sidebar-caption {
         font-size: 0.78rem;
         font-weight: 700;
-        color: var(--accent-navy);
+        color: #5EEAD4;
         text-transform: uppercase;
         letter-spacing: 0.05em;
         margin-bottom: 0.45rem;
@@ -389,7 +450,7 @@ CUSTOM_CSS = """
 
 
 # =============================================================================
-# 1. PARAMETER-DATACLASSES (INKL. MAKRO-ZYKLEN, STEUERDYNAMIK & BOOTSTRAP-REALISMUS)
+# 1. PARAMETER-DATACLASSES
 # =============================================================================
 
 @dataclass(frozen=True)
@@ -400,7 +461,6 @@ class MakroParameter:
     dynamik_foerdergrenze_pa: float = 0.000
     basiszins_vorabpauschale_pa: float = 0.025
     dividendenrendite_pa: float = 0.020
-    # Optionale dynamische Makro-Zyklen (abwählbar!)
     dynamische_makro_zyklen: bool = True
     makro_zyklus_seed: int = 101
 
@@ -418,10 +478,9 @@ class PortfolioAllokation:
 
 @dataclass(frozen=True)
 class BootstrapKalibrierung:
-    """Realismus-Korrekturen für Methode B gegen unrealistische 16–100-Mio-Euro-Ausreißer."""
-    drift_daempfung_pa: float = 0.015       # Konservative Zukunftsdämpfung (z. B. -1,5 % p.a. ggü. 1972-2023)
-    mean_reversion_aktiv: bool = True       # Bewertungskorridor (sanfte Rückkehr zum Trend)
-    mean_reversion_staerke_pa: float = 0.08 # ca. 8 % Rückstellkraft p.a. auf logarithmische Trendabweichung
+    drift_daempfung_pa: float = 0.015
+    mean_reversion_aktiv: bool = True
+    mean_reversion_staerke_pa: float = 0.08
 
 
 @dataclass(frozen=True)
@@ -436,7 +495,6 @@ class SteuerParameter:
     halbeinkuenfte_faktor: float = 0.50
     sparer_pauschbetrag_pa: float = 1000.0
     steuererstattung_monat: int = 7
-    # Optionale steuerrechtliche Dynamik (beide unabhängig an-/abwählbar!)
     progressiver_est_tarif: bool = True
     sonstiges_einkommen_alter_real: float = 18000.0
     steuerreform_aktiv: bool = False
@@ -480,11 +538,7 @@ class ProduktKosten:
 # =============================================================================
 
 def est_tarif_real(zve_real: float) -> float:
-    """
-    Progressiver deutscher Einkommensteuertarif in heutiger Kaufkraft (angelehnt an § 32a EStG 2026:
-    Grundfreibetrag 12.348 Euro, Eingangssteuersatz 14 %, linear-progressiv bis 42 % ab 69.878 Euro,
-    Reichensteuer 45 % ab 277.825 Euro).
-    """
+    """Progressiver deutscher Einkommensteuertarif in heutiger Kaufkraft (angelehnt an § 32a EStG 2026)."""
     if zve_real <= 12348.0:
         return 0.0
     if zve_real <= 17799.0:
@@ -506,11 +560,6 @@ def berechne_eff_est_satz_alter(
     zusatz_stpfl_jahr_real: float,
     reform_aktiv_jetzt: bool = False,
 ) -> float:
-    """
-    Liefert den effektiven Einkommensteuersatz auf zusätzliches steuerpflichtiges Renteneinkommen:
-    - bei aktiviertem Progressiv-Tarif exakt aus § 32a EStG über dem sonstigen Alterseinkommen,
-    - sonst den pauschalen Grenzsteuersatz `steuersatz_alter`.
-    """
     zuschlag_reform = steuer.steuerreform_est_zuschlag if (steuer.steuerreform_aktiv and reform_aktiv_jetzt) else 0.0
     if not steuer.progressiver_est_tarif:
         return min(0.55, steuer.eff_est_alter_flach + zuschlag_reform)
@@ -529,17 +578,6 @@ def baue_makro_zeitreihen(
     tagesgeld_zins_pa: float,
     seed: int = 101,
 ) -> Tuple[np.ndarray, np.ndarray, Dict[int, float], np.ndarray]:
-    """
-    Erzeugt monatliche Zeitreihen für:
-    - `infl_arr`: kumulierter Inflationsfaktor (Länge n_total_m + 1)
-    - `m_tg_zins_arr`: monatlicher Tagesgeldzins (Länge n_total_m)
-    - `vap_basis_by_year`: Basiszins der Vorabpauschale je Kalenderjahr
-    - `div_adj_arr`: kumulierter relativer Dividenden-Anpassungsfaktor (Länge n_total_m + 1)
-
-    Bei `makro.dynamische_makro_zyklen=False` sind alle Raten exakt konstant.
-    Bei `True` folgen Inflation, Tagesgeldzins, Vorabpauschalen-Basiszins und Dividendenrendite
-    einem realistischen, reproduzierbaren Mean-Reverting-AR(1)-Makrozyklus um die gewählten Mittelwerte.
-    """
     jahre_arr = np.arange(n_total_m + 1, dtype=float) / 12.0
     unique_years = sorted(set(int(y) for y in years))
 
@@ -551,7 +589,6 @@ def baue_makro_zeitreihen(
         div_adj_arr = np.ones(n_total_m + 1, dtype=float)
         return infl_arr, m_tg_zins_arr, vap_basis_by_year, div_adj_arr
 
-    # Reproduzierbarer jährlicher AR(1)-Zins- & Inflationszyklus
     rng = np.random.default_rng(seed)
     n_yrs = len(unique_years)
     infl_y = np.zeros(n_yrs, dtype=float)
@@ -564,21 +601,16 @@ def baue_makro_zeitreihen(
     cur_tg = tagesgeld_zins_pa
 
     for idx in range(n_yrs):
-        # Inflationsprozess: Persistenz 0.72, Schwankung ~1.1 Prozentpunkte um Zielwert
         shock_inf = rng.normal(0.0, 0.011)
         cur_inf = float(np.clip(0.72 * cur_inf + 0.28 * makro.inflation_pa + shock_inf, 0.00, 0.075))
         infl_y[idx] = cur_inf
 
-        # Geldmarktzins / Tagesgeld reagiert verzögert auf Inflation + Realzins-Spread
         ziel_tg = cur_inf + real_spread
         shock_tg = rng.normal(0.0, 0.006)
         cur_tg = float(np.clip(0.68 * cur_tg + 0.32 * ziel_tg + shock_tg, 0.00, 0.085))
         tg_y[idx] = cur_tg
 
-        # Basiszins der Vorabpauschale orientiert sich am langfristigen Zinsniveau
         vap_y[idx] = float(np.clip(makro.basiszins_vorabpauschale_pa + 0.80 * (cur_tg - tagesgeld_zins_pa), 0.00, 0.065))
-
-        # Dividendenrendite schwankt leicht zyklisch um den Mittelwert (±0,4 Prozentpunkte)
         div_delta_y[idx] = float(np.clip(rng.normal(0.0, 0.003), -0.006, 0.006))
 
     y_to_idx = {y: idx for idx, y in enumerate(unique_years)}
@@ -599,27 +631,38 @@ def baue_makro_zeitreihen(
 
 
 # =============================================================================
-# 3. DATENLADEN (URSPRUNGSEXCEL msci_world_timeseries.xlsx)
+# 3. DATENLADEN (URSPRUNGSEXCEL ODER UPLOAD)
 # =============================================================================
 
 def lade_historische_kurse(
-    dateipfad: str | Path,
+    quelle: Any,
+    dateiname_hint: str = "msci_world_timeseries.xlsx",
     sheet_name: str | int = "Tabelle1",
     skalierungsfaktor: float = 1e6,
     dividendenrendite_pa: float = 0.020,
     bereinige_ausreisser: bool = True,
 ) -> Tuple[pd.Series, List[str], Dict[str, object]]:
-    pfad = Path(dateipfad)
-    if not pfad.exists():
-        raise FileNotFoundError(f"Datei nicht gefunden: {pfad}")
-
-    if pfad.suffix.lower() in {".xlsx", ".xls"}:
-        xls = pd.ExcelFile(pfad)
-        blatt = sheet_name if sheet_name in xls.sheet_names else xls.sheet_names[0]
-        df = pd.read_excel(pfad, sheet_name=blatt)
+    if isinstance(quelle, (str, Path)):
+        pfad = Path(quelle)
+        if not pfad.exists():
+            raise FileNotFoundError(f"Datei nicht gefunden: {pfad}")
+        suffix = pfad.suffix.lower()
+        if suffix in {".xlsx", ".xls"}:
+            xls = pd.ExcelFile(pfad)
+            blatt = sheet_name if sheet_name in xls.sheet_names else xls.sheet_names[0]
+            df = pd.read_excel(pfad, sheet_name=blatt)
+        else:
+            blatt = "CSV"
+            df = pd.read_csv(pfad)
     else:
-        blatt = "CSV"
-        df = pd.read_csv(pfad)
+        suffix = Path(dateiname_hint).suffix.lower()
+        if suffix in {".xlsx", ".xls"}:
+            xls = pd.ExcelFile(quelle)
+            blatt = sheet_name if sheet_name in xls.sheet_names else xls.sheet_names[0]
+            df = pd.read_excel(xls, sheet_name=blatt)
+        else:
+            blatt = "CSV"
+            df = pd.read_csv(quelle)
 
     df.columns = [str(c).strip() for c in df.columns]
     datum_col = "Date" if "Date" in df.columns else df.columns[0]
@@ -1080,7 +1123,6 @@ class FastMantelKonto:
         return self.anteile * nav_kurs
 
     def stpfl_anteil_quote(self, nav_kurs: float) -> float:
-        """Anteil der Brutto-Auszahlung, der dem Einkommensteuertarif unterliegt."""
         wert = self.anteile * nav_kurs
         if wert <= 0.0:
             return 0.0
@@ -1100,7 +1142,6 @@ class FastMantelKonto:
         return (self.anteile * nav_kurs) * (1.0 - self.eff_steuersatz(nav_kurs, est_satz))
 
     def entnehme_netto(self, ziel_netto: float, nav_kurs: float, est_satz: float) -> Tuple[float, float, float]:
-        """Liefert (erhalten_netto, gezahlte_steuer, stpfl_einkommen_nom)."""
         wert = self.anteile * nav_kurs
         if ziel_netto <= 0.0 or wert <= 0.0:
             return 0.0, 0.0, 0.0
@@ -1184,7 +1225,6 @@ def simuliere_pfad(
             etf_y_start[y] = float(nav_etf[idx_m])
         etf_y_end[y] = float(nav_etf[idx_m])
 
-    # Wenn dynamische Makro-Zyklen aktiv sind und Dynamik == Ziel-Inflation, skaliere real-konstant mit infl_arr!
     if makro.dynamische_makro_zyklen and abs(makro.dynamik_sparrate_pa - makro.inflation_pa) < 1e-6:
         budgets_nom = start_budget_real * infl_arr[:n_anspar_monate]
     else:
@@ -1208,9 +1248,6 @@ def simuliere_pfad(
     ord_keep = 1.0 - kosten.etf_ordergebuehr_quote
     cf_reb = allokation.cashflow_rebalancing_etf
     reform_m_idx = steuer.steuerreform_ab_jahr * 12 if steuer.steuerreform_aktiv else 10**9
-
-    # Realistischer Referenz-Steuersatz für die monatliche Netto-Liquidationsbewertung im Ruhestand
-    est_ref_plan_real = 12.0 * ziel_entnahme_real * 0.65
 
     configs = [
         ("Hybrid (Altersvorsorgedepot und ETF)", "hybrid", nav_av, nav_etf, None, 0.0, 0.0, 0.0),
@@ -1258,8 +1295,27 @@ def simuliere_pfad(
         def _abg_at(idx_m: int) -> float:
             return steuer.steuerreform_abg_neu if idx_m >= reform_m_idx else steuer.abgeltungssteuer
 
+        def _gewichtete_est_stpfl_quote(idx_s: int) -> float:
+            kk1, kk2 = float(p1[idx_s]), float(p2[idx_s])
+            b_etf = etf_k.brutto_wert(kk2) if etf_k else 0.0
+            b_avg = av_g.brutto_wert(kk1) if av_g else 0.0
+            b_avu = av_u.brutto_wert(kk1) if av_u else 0.0
+            b_s3 = s3_k.brutto_wert(kk1) if s3_k else 0.0
+            tot_b = b_etf + b_avg + b_avu + b_s3
+            if tot_b <= 1e-6:
+                return 0.50
+            stpfl_num = (
+                (b_avg * av_g.stpfl_anteil_quote(kk1) if av_g else 0.0)
+                + (b_avu * av_u.stpfl_anteil_quote(kk1) if av_u else 0.0)
+                + (b_s3 * s3_k.stpfl_anteil_quote(kk1) if s3_k else 0.0)
+            )
+            return max(0.05, min(1.0, stpfl_num / tot_b))
+
         def _est_snapshot_at(idx_m: int) -> float:
-            return berechne_eff_est_satz_alter(steuer, est_ref_plan_real, reform_aktiv_jetzt=(idx_m >= reform_m_idx))
+            if not steuer.progressiver_est_tarif:
+                return berechne_eff_est_satz_alter(steuer, 0.0, reform_aktiv_jetzt=(idx_m >= reform_m_idx))
+            stpfl_jahr_real = 12.0 * ziel_entnahme_real * _gewichtete_est_stpfl_quote(idx_m)
+            return berechne_eff_est_satz_alter(steuer, stpfl_jahr_real, reform_aktiv_jetzt=(idx_m >= reform_m_idx))
 
         def _snapshot(idx_s: int) -> Tuple[float, float]:
             kk1, kk2 = float(p1[idx_s]), float(p2[idx_s])
@@ -1406,7 +1462,7 @@ def simuliere_pfad(
                 leibrente_nom = br_g * (1.0 - est_lr) + br_u * (1.0 - ea * est_lr)
                 leibrente_real = leibrente_nom / inf_r
 
-        # --- AUSZAHLPHASE (MIT PROGRESSIVER JAHRES-EST-VERFOLGUNG) ---
+        # --- AUSZAHLPHASE ---
         w_aus = allokation.aktienquote_auszahl
         jahres_stpfl_est_real = 0.0
 
@@ -1453,9 +1509,9 @@ def simuliere_pfad(
                     elif mode == "av":
                         av_u.kaufe(ref, ref, k1)
 
-            # Aktueller Grenzsteuersatz im laufenden Steuerjahr (inkl. Progression über sonstige Rente + bisherige Jahres-Entnahmen)
             if steuer.progressiver_est_tarif:
-                erwartete_jahres_stpfl = max(jahres_stpfl_est_real + ziel_entnahme_real, 12.0 * ziel_entnahme_real * 0.55)
+                stpfl_q_est = _gewichtete_est_stpfl_quote(i)
+                erwartete_jahres_stpfl = max(jahres_stpfl_est_real + ziel_entnahme_real * stpfl_q_est, 12.0 * ziel_entnahme_real * stpfl_q_est)
                 est_now = berechne_eff_est_satz_alter(steuer, erwartete_jahres_stpfl, ref_now)
             else:
                 est_now = berechne_eff_est_satz_alter(steuer, 0.0, ref_now)
@@ -1565,7 +1621,7 @@ def simuliere_pfad(
 
 
 # =============================================================================
-# 5. ANALYSE-METHODEN: DETERMINISTISCH + TORNADO, ROLLIEREND, BOOTSTRAP (KALIBRIERT)
+# 5. ANALYSE-METHODEN: DETERMINISTISCH + TORNADO, ROLLIEREND, BOOTSTRAP
 # =============================================================================
 
 def berechne_deterministisch_und_sensitivitaet(
@@ -1598,7 +1654,6 @@ def berechne_deterministisch_und_sensitivitaet(
         allokation=reine_aktien_allo, record_monthly_full=True,
     )
 
-    # 2D-Sensitivitätsmatrix (hier bewusst mit expliziten Steuersätzen aus steuer_grid, ohne Progressiv-Override)
     mat_hyb_real = np.zeros((len(steuer_grid), len(gebuehren_grid)))
     mat_av_real = np.zeros((len(steuer_grid), len(gebuehren_grid)))
     mat_hyb_nom = np.zeros((len(steuer_grid), len(gebuehren_grid)))
@@ -1639,7 +1694,6 @@ def berechne_deterministisch_und_sensitivitaet(
             }
             gew[ri, ci] = max(cand, key=cand.get)
 
-    # Tornado-Einflussanalyse: Wie stark ändert jede Schlüsselvariable das Ergebnis (Hybrid real & Vorteil ggü. ETF)?
     base_hyb_real = det_res["Hybrid (Altersvorsorgedepot und ETF)"]["gesamt_netto_real"]
     base_hyb_nom = det_res["Hybrid (Altersvorsorgedepot und ETF)"]["gesamt_netto_nom"]
     base_delta_real = base_hyb_real - det_res["Freies ETF-Depot"]["gesamt_netto_real"]
@@ -1660,30 +1714,42 @@ def berechne_deterministisch_und_sensitivitaet(
         dn = hn - e["Freies ETF-Depot"]["gesamt_netto_nom"]
         return hr, hn, dr, dn
 
+    r_lo = max(0.01, feste_rendite_pa - 0.02)
+    r_hi = feste_rendite_pa + 0.02
+    sb_lo = max(50.0, start_budget_real - 100.0)
+    sb_hi = start_budget_real + 100.0
+    inf_lo = max(0.0, makro.inflation_pa - 0.01)
+    inf_hi = makro.inflation_pa + 0.01
+    st_basis_lbl = f"§ 32a (Basis {steuer.sonstiges_einkommen_alter_real:,.0f} Euro)".replace(",", ".") if steuer.progressiver_est_tarif else f"{steuer.steuersatz_alter * 100:.0f} %"
+
     tornado_specs = [
         (
             "Feste Jahresrendite",
-            f"{max(0.01, feste_rendite_pa - 0.02) * 100:.1f} %",
-            f"{(feste_rendite_pa + 0.02) * 100:.1f} %",
-            dict(r_pa=max(0.01, feste_rendite_pa - 0.02)),
-            dict(r_pa=feste_rendite_pa + 0.02),
+            f"{feste_rendite_pa * 100:.2f} %".replace(".", ","),
+            f"{r_lo * 100:.1f} %".replace(".", ","),
+            f"{r_hi * 100:.1f} %".replace(".", ","),
+            dict(r_pa=r_lo),
+            dict(r_pa=r_hi),
         ),
         (
             "Monatliche Sparrate (real)",
-            f"{max(100.0, start_budget_real - 100.0):,.0f} Euro".replace(",", "."),
-            f"{(start_budget_real + 100.0):,.0f} Euro".replace(",", "."),
-            dict(sb=max(100.0, start_budget_real - 100.0)),
-            dict(sb=start_budget_real + 100.0),
+            f"{start_budget_real:,.0f} Euro".replace(",", "."),
+            f"{sb_lo:,.0f} Euro".replace(",", "."),
+            f"{sb_hi:,.0f} Euro".replace(",", "."),
+            dict(sb=sb_lo),
+            dict(sb=sb_hi),
         ),
         (
             "Inflation pro Jahr",
-            f"{max(0.0, makro.inflation_pa - 0.01) * 100:.1f} %",
-            f"{(makro.inflation_pa + 0.01) * 100:.1f} %",
-            dict(m_c=replace(makro, inflation_pa=max(0.0, makro.inflation_pa - 0.01), dynamik_sparrate_pa=max(0.0, makro.inflation_pa - 0.01), dynamik_entnahme_pa=max(0.0, makro.inflation_pa - 0.01))),
-            dict(m_c=replace(makro, inflation_pa=makro.inflation_pa + 0.01, dynamik_sparrate_pa=makro.inflation_pa + 0.01, dynamik_entnahme_pa=makro.inflation_pa + 0.01)),
+            f"{makro.inflation_pa * 100:.1f} %".replace(".", ","),
+            f"{inf_lo * 100:.1f} %".replace(".", ","),
+            f"{inf_hi * 100:.1f} %".replace(".", ","),
+            dict(m_c=replace(makro, inflation_pa=inf_lo, dynamik_sparrate_pa=inf_lo, dynamik_entnahme_pa=inf_lo)),
+            dict(m_c=replace(makro, inflation_pa=inf_hi, dynamik_sparrate_pa=inf_hi, dynamik_entnahme_pa=inf_hi)),
         ),
         (
             "Depotgebühr Altersvorsorgedepot",
+            f"{kosten.av_depotgebuehr_pa * 100:.2f} %".replace(".", ","),
             "0,0 %",
             "0,8 %",
             dict(k_c=replace(kosten, av_depotgebuehr_pa=0.0)),
@@ -1691,6 +1757,7 @@ def berechne_deterministisch_und_sensitivitaet(
         ),
         (
             "Steuersatz im Ruhestand",
+            st_basis_lbl,
             "24 % (flach)",
             "42 % (flach)",
             dict(st_c=replace(steuer, steuersatz_alter=0.24, progressiver_est_tarif=False)),
@@ -1698,6 +1765,7 @@ def berechne_deterministisch_und_sensitivitaet(
         ),
         (
             "Basiszins Vorabpauschale",
+            f"{makro.basiszins_vorabpauschale_pa * 100:.1f} %".replace(".", ","),
             "0,5 %",
             "4,0 %",
             dict(m_c=replace(makro, basiszins_vorabpauschale_pa=0.005)),
@@ -1706,13 +1774,15 @@ def berechne_deterministisch_und_sensitivitaet(
     ]
 
     tornado_rows = []
-    for var_name, lbl_low, lbl_high, kw_low, kw_high in tornado_specs:
+    for var_name, lbl_basis, lbl_low, lbl_high, kw_low, kw_high in tornado_specs:
         hr_l, hn_l, dr_l, dn_l = _eval_case(**kw_low)
         hr_h, hn_h, dr_h, dn_h = _eval_case(**kw_high)
         tornado_rows.append({
             "Variable": var_name,
+            "Label_Basis": lbl_basis,
             "Label_Niedrig": lbl_low,
             "Label_Hoch": lbl_high,
+            "Achse_Label": f"<b>{var_name}</b><br><span style='font-size:10.5px;color:#94A3B8'>Basis: {lbl_basis} | Intervall: {lbl_low} bis {lbl_high}</span>",
             "Hyb_Real_Niedrig": hr_l - base_hyb_real,
             "Hyb_Real_Hoch": hr_h - base_hyb_real,
             "Hyb_Nom_Niedrig": hn_l - base_hyb_nom,
@@ -1751,11 +1821,6 @@ def _generiere_bootstrap_pfade_kalibriert(
     seed: int,
     kalibrierung: BootstrapKalibrierung,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Verbesserter Moving-Block-Bootstrap:
-    - Konservative Drift-Dämpfung (z. B. -1,5 % p.a. gegenüber 1972-2023 Historie)
-    - Optionale sanfte Mean-Reversion (Bewertungskorridor gegen 16–100-Mio-Euro-Ausreißer)
-    """
     m_vals = kurse_m.to_numpy()
     m_ret = m_vals[1:] / m_vals[:-1]
     log_ret = np.log(m_ret)
@@ -1853,6 +1918,10 @@ def berechne_rollierende_analyse(
                 "Strategie": s,
                 "Rentenbeg_Real": v["rentenbeg_netto_real"],
                 "Rentenbeg_Nom": v["rentenbeg_netto_nom"],
+                "Kum_Entn_Real": v["kum_entn_real"],
+                "Kum_Entn_Nom": v["kum_entn_nom"],
+                "Rest_Netto_Real": v["rest_netto_real"],
+                "Rest_Netto_Nom": v["rest_netto_nom"],
                 "Gesamt_Netto_Real": v["gesamt_netto_real"],
                 "Gesamt_Netto_Nom": v["gesamt_netto_nom"],
                 "Pleite": em is not None,
@@ -1865,6 +1934,8 @@ def berechne_rollierende_analyse(
 
     def _agg_summary(is_real: bool) -> pd.DataFrame:
         g_col = "Gesamt_Netto_Real" if is_real else "Gesamt_Netto_Nom"
+        e_col = "Kum_Entn_Real" if is_real else "Kum_Entn_Nom"
+        rs_col = "Rest_Netto_Real" if is_real else "Rest_Netto_Nom"
         r_col = "Rentenbeg_Real" if is_real else "Rentenbeg_Nom"
         l_col = "Leibrente_Real" if is_real else "Leibrente_Nom"
         df_s = (
@@ -1876,6 +1947,8 @@ def berechne_rollierende_analyse(
                 p10_g=(g_col, lambda s: np.percentile(s, 10)),
                 p90_g=(g_col, lambda s: np.percentile(s, 90)),
                 max_g=(g_col, "max"),
+                med_entn=(e_col, "median"),
+                med_rest=(rs_col, "median"),
                 pleite=("Pleite", lambda s: 100.0 * s.mean()),
                 sieg=("Gewinner", lambda s: 100.0 * s.mean()),
                 med_r=(r_col, "median"),
@@ -1886,12 +1959,14 @@ def berechne_rollierende_analyse(
         )
         df_s.columns = [
             "Strategie",
-            "Median Gesamtvermögen nach Steuern (Euro)",
-            "Mittelwert Gesamtvermögen nach Steuern (Euro)",
-            "Minimum Gesamtvermögen nach Steuern (Euro)",
-            "10. Perzentil Gesamtvermögen nach Steuern (Euro)",
-            "90. Perzentil Gesamtvermögen nach Steuern (Euro)",
-            "Maximum Gesamtvermögen nach Steuern (Euro)",
+            "Median Gesamtauszahlungen plus Endvermögen nach Steuern (Euro)",
+            "Mittelwert Gesamtauszahlungen plus Endvermögen nach Steuern (Euro)",
+            "Minimum Gesamtauszahlungen plus Endvermögen nach Steuern (Euro)",
+            "10. Perzentil Gesamtauszahlungen plus Endvermögen nach Steuern (Euro)",
+            "90. Perzentil Gesamtauszahlungen plus Endvermögen nach Steuern (Euro)",
+            "Maximum Gesamtauszahlungen plus Endvermögen nach Steuern (Euro)",
+            "Median kumulierte Netto-Auszahlungen (Euro)",
+            "Median Netto-Endvermögen am Laufzeitende (Euro)",
             "Pleitewahrscheinlichkeit (Prozent)",
             "Siegquote über alle Zeitfenster (Prozent)",
             "Median Kapital zu Rentenbeginn nach Steuern (Euro)",
@@ -1955,6 +2030,10 @@ def berechne_bootstrap_analyse(
     pleite_mat = {s: np.zeros((n_pfade, entn_j + 1), dtype=bool) for s in STRATEGIEN_REIHENFOLGE}
     gesamt_real_mat = {s: np.zeros(n_pfade) for s in STRATEGIEN_REIHENFOLGE}
     gesamt_nom_mat = {s: np.zeros(n_pfade) for s in STRATEGIEN_REIHENFOLGE}
+    entn_real_mat = {s: np.zeros(n_pfade) for s in STRATEGIEN_REIHENFOLGE}
+    entn_nom_mat = {s: np.zeros(n_pfade) for s in STRATEGIEN_REIHENFOLGE}
+    rest_real_mat = {s: np.zeros(n_pfade) for s in STRATEGIEN_REIHENFOLGE}
+    rest_nom_mat = {s: np.zeros(n_pfade) for s in STRATEGIEN_REIHENFOLGE}
     rentenbeg_real_mat = {s: np.zeros(n_pfade) for s in STRATEGIEN_REIHENFOLGE}
     rentenbeg_nom_mat = {s: np.zeros(n_pfade) for s in STRATEGIEN_REIHENFOLGE}
     lr_start_real = {s: np.full(n_pfade, np.nan) for s in STRATEGIEN_REIHENFOLGE}
@@ -1973,6 +2052,10 @@ def berechne_bootstrap_analyse(
             pfade_nom[s][p_idx, :] = v["yr_netto_nom"]
             gesamt_real_mat[s][p_idx] = v["gesamt_netto_real"]
             gesamt_nom_mat[s][p_idx] = v["gesamt_netto_nom"]
+            entn_real_mat[s][p_idx] = v["kum_entn_real"]
+            entn_nom_mat[s][p_idx] = v["kum_entn_nom"]
+            rest_real_mat[s][p_idx] = v["rest_netto_real"]
+            rest_nom_mat[s][p_idx] = v["rest_netto_nom"]
             rentenbeg_real_mat[s][p_idx] = v["rentenbeg_netto_real"]
             rentenbeg_nom_mat[s][p_idx] = v["rentenbeg_netto_nom"]
             em = v["erschoepft_monat"]
@@ -1990,6 +2073,8 @@ def berechne_bootstrap_analyse(
 
     def _build_boot_summary(is_real: bool) -> pd.DataFrame:
         g_map = gesamt_real_mat if is_real else gesamt_nom_mat
+        e_map = entn_real_mat if is_real else entn_nom_mat
+        rs_map = rest_real_mat if is_real else rest_nom_mat
         r_map = rentenbeg_real_mat if is_real else rentenbeg_nom_mat
         l_map = lr_start_real if is_real else lr_start_nom
         rows = []
@@ -1998,12 +2083,14 @@ def berechne_bootstrap_analyse(
             row = {
                 "Strategie": s,
                 "Median Kapital zu Rentenbeginn nach Steuern (Euro)": round(float(np.median(r_map[s]))),
-                "Median Gesamtvermögen nach Steuern (Euro)": round(float(np.median(g))),
-                "Mittelwert Gesamtvermögen nach Steuern (Euro)": round(float(np.mean(g))),
-                "Minimum Gesamtvermögen nach Steuern (Euro)": round(float(np.min(g))),
-                "10. Perzentil Gesamtvermögen nach Steuern (Euro)": round(float(np.percentile(g, 10))),
-                "90. Perzentil Gesamtvermögen nach Steuern (Euro)": round(float(np.percentile(g, 90))),
-                "Maximum Gesamtvermögen nach Steuern (Euro)": round(float(np.max(g))),
+                "Median Gesamtauszahlungen plus Endvermögen nach Steuern (Euro)": round(float(np.median(g))),
+                "Mittelwert Gesamtauszahlungen plus Endvermögen nach Steuern (Euro)": round(float(np.mean(g))),
+                "Minimum Gesamtauszahlungen plus Endvermögen nach Steuern (Euro)": round(float(np.min(g))),
+                "10. Perzentil Gesamtauszahlungen plus Endvermögen nach Steuern (Euro)": round(float(np.percentile(g, 10))),
+                "90. Perzentil Gesamtauszahlungen plus Endvermögen nach Steuern (Euro)": round(float(np.percentile(g, 90))),
+                "Maximum Gesamtauszahlungen plus Endvermögen nach Steuern (Euro)": round(float(np.max(g))),
+                "Median kumulierte Netto-Auszahlungen (Euro)": round(float(np.median(e_map[s]))),
+                "Median Netto-Endvermögen am Laufzeitende (Euro)": round(float(np.median(rs_map[s]))),
                 "Pleitewahrscheinlichkeit bis Endalter (Prozent)": round(float(pleite_df.iloc[-1][s]), 1),
                 "Median Start-Leibrente pro Monat nach Steuern (Euro)": (
                     round(float(np.nanmedian(l_map[s]))) if not np.all(np.isnan(l_map[s])) else None
@@ -2012,7 +2099,11 @@ def berechne_bootstrap_analyse(
             if 85 in pleite_df.index:
                 row["Pleitewahrscheinlichkeit bis Alter 85 (Prozent)"] = round(float(pleite_df.loc[85, s]), 1)
             rows.append(row)
-        return pd.DataFrame(rows).sort_values("Median Gesamtvermögen nach Steuern (Euro)", ascending=False).reset_index(drop=True)
+        return (
+            pd.DataFrame(rows)
+            .sort_values("Median Gesamtauszahlungen plus Endvermögen nach Steuern (Euro)", ascending=False)
+            .reset_index(drop=True)
+        )
 
     return {
         "summary_real": _build_boot_summary(True),
@@ -2051,9 +2142,13 @@ def berechne_sparraten_und_renten_rechner(
     seed: int = 42,
     is_real: bool = True,
 ) -> pd.DataFrame:
+    """
+    Schnelle, monotone Bisektion mit Worst-First-Abbruch über bis zu 100 Pfade,
+    damit auch Pleitegrenzen unter 5 % (0 %, 1 %, 2 %, 3 %, 4 %) exakt aufgelöst werden.
+    """
     n_anspar_m = anspar_jahre * 12
     n_tot_m = (anspar_jahre + entnahme_jahre) * 12
-    max_pfade = 36
+    max_pfade = 100
 
     if methode == "rollierend":
         m_vals = kurse_m.to_numpy()
@@ -2065,21 +2160,23 @@ def berechne_sparraten_und_renten_rechner(
                 f"Für Methode A (Rollierende Startmonate) darf die Summe aus Anspardauer ({anspar_jahre} Jahre) "
                 f"und Entnahmedauer ({entnahme_jahre} Jahre) die verfügbare Historie von {len(m_vals) // 12} Jahren nicht überschreiten."
             )
-        step = max(1, max_w // max_pfade)
-        pfade = [
-            (m_vals[w : w + n_tot_m + 1], m_years[w : w + n_tot_m + 1], m_months[w : w + n_tot_m + 1], idx_p)
-            for idx_p, w in enumerate(range(0, max_w, step))
+        idx_w = np.linspace(0, max_w - 1, min(max_pfade, max_w), dtype=int)
+        pfade_raw = [
+            (m_vals[w : w + n_tot_m + 1], m_years[w : w + n_tot_m + 1], m_months[w : w + n_tot_m + 1], int(i_w))
+            for i_w, w in enumerate(idx_w)
         ]
+        pfade = sorted(pfade_raw, key=lambda item: float(item[0][-1] / item[0][0]))
     else:
+        n_gen = max(max_pfade, int(n_boot_pfade))
         paths_all, y_arr, mo_arr = _generiere_bootstrap_pfade_kalibriert(
-            kurse_m, anspar_jahre, entnahme_jahre, n_boot_pfade, block_monate, seed, kalibrierung
+            kurse_m, anspar_jahre, entnahme_jahre, n_gen, block_monate, seed, kalibrierung
         )
-        if paths_all.shape[0] <= max_pfade:
-            idx_sel = np.arange(paths_all.shape[0])
-        else:
-            order = np.argsort(paths_all[:, -1])
-            idx_sel = order[np.linspace(0, paths_all.shape[0] - 1, max_pfade, dtype=int)]
+        order = np.argsort(paths_all[:, -1])
+        idx_sel = order[np.linspace(0, paths_all.shape[0] - 1, min(max_pfade, paths_all.shape[0]), dtype=int)]
         pfade = [(paths_all[i], y_arr, mo_arr, int(i)) for i in idx_sel]
+
+    n_p = len(pfade)
+    max_fail = int(np.floor(n_p * (max_pleite_pct / 100.0) + 1e-9))
 
     infl_start = (1.0 + makro.inflation_pa) ** anspar_jahre
     infl_ende = (1.0 + makro.inflation_pa) ** (anspar_jahre + entnahme_jahre)
@@ -2088,9 +2185,15 @@ def berechne_sparraten_und_renten_rechner(
 
     rows = []
     for s in strategien:
-        def _pleite_quote(sparrate: float, rente: float) -> float:
-            pleiten = 0
-            for p_arr, y_a, mo_a, seed_off in pfade:
+        def _eval_sparrate(sparrate: float, rente: float, known_safe: np.ndarray, known_fail: np.ndarray):
+            fail_flags = known_fail.copy()
+            safe_flags = known_safe.copy()
+            fails = int(fail_flags.sum())
+            if fails > max_fail:
+                return False, fail_flags, safe_flags
+            for idx_p, (p_arr, y_a, mo_a, seed_off) in enumerate(pfade):
+                if safe_flags[idx_p] or fail_flags[idx_p]:
+                    continue
                 erg = simuliere_pfad(
                     p_arr, y_a, mo_a, n_anspar_monate=n_anspar_m,
                     start_budget_real=sparrate, ziel_entnahme_real=rente,
@@ -2098,29 +2201,56 @@ def berechne_sparraten_und_renten_rechner(
                     allokation=allokation, strategien_filter=[s], makro_seed_offset=seed_off,
                 )
                 if erg[s]["erschoepft_monat"] is not None:
-                    pleiten += 1
-            return 100.0 * pleiten / len(pfade)
+                    fail_flags[idx_p] = True
+                    fails += 1
+                    if fails > max_fail:
+                        return False, fail_flags, safe_flags
+                else:
+                    safe_flags[idx_p] = True
+            return True, fail_flags, safe_flags
 
-        lo_s, hi_s = 25.0, max(1200.0, wunsch_rente_real * 0.6)
-        while _pleite_quote(hi_s, wunsch_rente_real) > max_pleite_pct and hi_s < 15000.0:
+        k_safe_lo = np.zeros(n_p, dtype=bool)
+        k_fail_hi = np.zeros(n_p, dtype=bool)
+        lo_s, hi_s = 25.0, max(800.0, wunsch_rente_real * 0.5)
+        while True:
+            ok, ff, sf = _eval_sparrate(hi_s, wunsch_rente_real, k_safe_lo, k_fail_hi)
+            if ok or hi_s >= 25000.0:
+                k_fail_hi |= ff
+                break
+            lo_s = hi_s
+            k_safe_lo |= sf
             hi_s *= 1.8
-        for _ in range(8):
+        for _ in range(9):
             mid = 0.5 * (lo_s + hi_s)
-            if _pleite_quote(mid, wunsch_rente_real) <= max_pleite_pct:
+            ok, ff, sf = _eval_sparrate(mid, wunsch_rente_real, k_safe_lo, k_fail_hi)
+            if ok:
                 hi_s = mid
+                k_fail_hi |= ff
             else:
                 lo_s = mid
+                k_safe_lo |= sf
         req_sparrate_real = hi_s
 
-        lo_r, hi_r = 100.0, max(3000.0, aktuelle_sparrate_real * 12.0)
-        while _pleite_quote(aktuelle_sparrate_real, hi_r) <= max_pleite_pct and hi_r < 25000.0:
-            hi_r *= 1.6
-        for _ in range(8):
+        k_safe_hi_r = np.zeros(n_p, dtype=bool)
+        k_fail_lo_r = np.zeros(n_p, dtype=bool)
+        lo_r, hi_r = 50.0, max(2000.0, aktuelle_sparrate_real * 10.0)
+        while True:
+            ok, ff, sf = _eval_sparrate(aktuelle_sparrate_real, hi_r, k_safe_hi_r, k_fail_lo_r)
+            if (not ok) or hi_r >= 40000.0:
+                k_safe_hi_r |= sf
+                break
+            lo_r = hi_r
+            k_fail_lo_r |= ff
+            hi_r *= 1.7
+        for _ in range(9):
             mid = 0.5 * (lo_r + hi_r)
-            if _pleite_quote(aktuelle_sparrate_real, mid) <= max_pleite_pct:
+            ok, ff, sf = _eval_sparrate(aktuelle_sparrate_real, mid, k_safe_hi_r, k_fail_lo_r)
+            if ok:
                 lo_r = mid
+                k_fail_lo_r |= ff
             else:
                 hi_r = mid
+                k_safe_hi_r |= sf
         sichere_rente_real = lo_r
 
         if is_real:
@@ -2143,11 +2273,19 @@ def berechne_sparraten_und_renten_rechner(
 
 
 # =============================================================================
-# 6. PLOTLY-VISUALISIERUNGEN (INKL. ZERLEGUNGS-BALKEN, TORNADO & PERZENTIL-VERGLEICH)
+# 6. UI-HILFSFUNKTIONEN & DARK-MODE-PLOTLY-VISUALISIERUNGEN
 # =============================================================================
 
 def _fmt_eur(val: float) -> str:
     return f"{val:,.0f} Euro".replace(",", ".")
+
+
+def _fmt_delta_kurz(val: float) -> str:
+    if abs(val) >= 1_000_000:
+        return f"{val / 1_000_000:+.2f} Mio. Euro".replace(".", ",")
+    if abs(val) >= 1_000:
+        return f"{val / 1_000:+.0f} T Euro"
+    return f"{val:+.0f} Euro"
 
 
 def _render_kpi_grid(cards: List[Tuple[str, str, str, bool]]) -> None:
@@ -2164,75 +2302,96 @@ def _render_kpi_grid(cards: List[Tuple[str, str, str, bool]]) -> None:
     st.markdown(f'<div class="kpi-grid">{"".join(items_html)}</div>', unsafe_allow_html=True)
 
 
+def render_doc_table(
+    headers: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    col_widths: Optional[Sequence[str]] = None,
+) -> None:
+    """Rendert mehrzeilig umbrechende HTML-Tabellen fuer Erklaerungen (kein Abschneiden)."""
+    colgroup = ""
+    if col_widths:
+        colgroup = "<colgroup>" + "".join(f'<col style="width:{w};">' for w in col_widths) + "</colgroup>"
+    thead = "<thead><tr>" + "".join(f"<th>{html.escape(str(h))}</th>" for h in headers) + "</tr></thead>"
+    body_rows = []
+    for r in rows:
+        tds = "".join(f"<td>{html.escape(str(cell))}</td>" for cell in r)
+        body_rows.append(f"<tr>{tds}</tr>")
+    tbody = "<tbody>" + "".join(body_rows) + "</tbody>"
+    st.markdown(
+        f'<div class="doc-table-wrap"><table class="doc-table">{colgroup}{thead}{tbody}</table></div>',
+        unsafe_allow_html=True,
+    )
+
+
 def _base_plotly_layout(
     title_main: str,
     title_sub: str,
     x_title: str,
     y_title: str,
-    height: int = 560,
-    bottom_margin: int = 145,
-    legend_y: float = -0.22,
+    height: int = 580,
+    bottom_margin: int = 165,
+    legend_y: float = -0.24,
 ) -> Dict[str, Any]:
     title_html = (
         f"<b>{title_main}</b>"
-        f"<br><span style='font-size:12px;font-weight:normal;color:#1E293B'>{title_sub}</span>"
+        f"<br><span style='font-size:12px;font-weight:normal;color:#94A3B8'>{title_sub}</span>"
     )
     return {
-        "template": "plotly_white",
+        "template": "plotly_dark",
         "separators": ",.",
         "title": {
             "text": title_html,
             "font": {
                 "size": 15,
-                "color": "#0F172A",
+                "color": "#F8FAFC",
                 "family": "Inter, Segoe UI, sans-serif",
             },
             "x": 0.0,
             "xanchor": "left",
-            "y": 0.96,
+            "y": 0.965,
             "yanchor": "top",
         },
         "font": {
             "family": "Inter, Segoe UI, sans-serif",
             "size": 12,
-            "color": "#0F172A",
+            "color": "#E2E8F0",
         },
-        "paper_bgcolor": "#FFFFFF",
-        "plot_bgcolor": "#FFFFFF",
+        "paper_bgcolor": "#111827",
+        "plot_bgcolor": "#0F172A",
         "height": height,
         "hovermode": "x unified",
         "hoverlabel": {
-            "bgcolor": "#FFFFFF",
-            "bordercolor": "#94A3B8",
-            "font": {"size": 12, "color": "#0F172A"},
+            "bgcolor": "#1E293B",
+            "bordercolor": "#475569",
+            "font": {"size": 12, "color": "#F8FAFC"},
         },
-        "margin": {"l": 92, "r": 28, "t": 82, "b": bottom_margin},
+        "margin": {"l": 95, "r": 30, "t": 88, "b": bottom_margin},
         "xaxis": {
             "title": {
                 "text": x_title,
-                "font": {"size": 12, "color": "#0F172A"},
-                "standoff": 12,
+                "font": {"size": 12, "color": "#CBD5E1"},
+                "standoff": 14,
             },
             "showgrid": True,
-            "gridcolor": "#CBD5E1",
+            "gridcolor": "#1F2937",
             "gridwidth": 1,
             "zeroline": False,
-            "linecolor": "#64748B",
-            "tickfont": {"color": "#0F172A"},
+            "linecolor": "#334155",
+            "tickfont": {"color": "#CBD5E1"},
         },
         "yaxis": {
             "title": {
                 "text": y_title,
-                "font": {"size": 12, "color": "#0F172A"},
+                "font": {"size": 12, "color": "#CBD5E1"},
                 "standoff": 10,
             },
             "showgrid": True,
-            "gridcolor": "#CBD5E1",
+            "gridcolor": "#1F2937",
             "gridwidth": 1,
             "zeroline": True,
-            "zerolinecolor": "#64748B",
-            "linecolor": "#64748B",
-            "tickfont": {"color": "#0F172A"},
+            "zerolinecolor": "#475569",
+            "linecolor": "#334155",
+            "tickfont": {"color": "#CBD5E1"},
             "tickformat": ",.0f",
         },
         "legend": {
@@ -2241,10 +2400,10 @@ def _base_plotly_layout(
             "y": legend_y,
             "xanchor": "left",
             "x": 0.0,
-            "bgcolor": "#F8FAFC",
-            "bordercolor": "#94A3B8",
+            "bgcolor": "#162032",
+            "bordercolor": "#334155",
             "borderwidth": 1,
-            "font": {"size": 11, "color": "#0F172A"},
+            "font": {"size": 11, "color": "#E2E8F0"},
             "tracegroupgap": 6,
         },
     }
@@ -2259,16 +2418,16 @@ def plot_deterministischer_verlauf_plotly(
     unit_lbl = "real, heutige Kaufkraft" if is_real else "nominal, künftige Euro"
 
     fig = go.Figure()
-    fig.add_vrect(x0=0, x1=anspar_jahre, fillcolor="#EFF6FF", opacity=0.52, layer="below", line_width=0)
-    fig.add_vrect(x0=anspar_jahre, x1=float(jahre_x[-1]), fillcolor="#FEFCE8", opacity=0.52, layer="below", line_width=0)
-    fig.add_vline(x=anspar_jahre, line_dash="dash", line_color="#475569", line_width=1.3)
+    fig.add_vrect(x0=0, x1=anspar_jahre, fillcolor="rgba(59, 130, 246, 0.09)", layer="below", line_width=0)
+    fig.add_vrect(x0=anspar_jahre, x1=float(jahre_x[-1]), fillcolor="rgba(245, 158, 11, 0.09)", layer="below", line_width=0)
+    fig.add_vline(x=anspar_jahre, line_dash="dash", line_color="#94A3B8", line_width=1.3)
 
     fig.add_annotation(x=0.015, y=0.96, xref="paper", yref="paper", text="<b>Einzahlphase</b>",
                        showarrow=False, xanchor="left", yanchor="top",
-                       font=dict(size=11, color="#1E3A8A"), bgcolor="rgba(255,255,255,0.85)", bordercolor="#BFDBFE", borderpad=3)
+                       font=dict(size=11, color="#93C5FD"), bgcolor="rgba(15, 23, 42, 0.88)", bordercolor="#1D4ED8", borderpad=4)
     fig.add_annotation(x=0.985, y=0.96, xref="paper", yref="paper", text="<b>Auszahlphase</b>",
                        showarrow=False, xanchor="right", yanchor="top",
-                       font=dict(size=11, color="#854D0E"), bgcolor="rgba(255,255,255,0.85)", bordercolor="#FDE68A", borderpad=3)
+                       font=dict(size=11, color="#FCD34D"), bgcolor="rgba(15, 23, 42, 0.88)", bordercolor="#B45309", borderpad=4)
 
     for s in order:
         fig.add_trace(go.Scatter(
@@ -2282,7 +2441,7 @@ def plot_deterministischer_verlauf_plotly(
         title_sub=f"Feste Jahresrendite: {feste_rendite_pa * 100:.2f} Prozent vor Produktkosten | Darstellung: {unit_lbl}".replace(".", ","),
         x_title="Simulationsjahr (0 = Beginn der Einzahlphase)",
         y_title=f"Netto-Kapitalstock ({unit_lbl})",
-        height=560, bottom_margin=140, legend_y=-0.22,
+        height=590, bottom_margin=165, legend_y=-0.24,
     )
     layout["yaxis"]["ticksuffix"] = " Euro"
     layout["yaxis"]["rangemode"] = "tozero"
@@ -2292,13 +2451,9 @@ def plot_deterministischer_verlauf_plotly(
 
 
 def plot_vermoegens_und_abzugszerlegung_plotly(det_res: Dict[str, Dict], is_real: bool) -> go.Figure:
-    """
-    NEUE ANSICHT 1: Zweiseitiger Balkenvergleich – links Gesamtvermögen nach Steuern
-    (Auszahlungen + Restkapital), rechts direkte Kosten und Steuerabzüge.
-    """
     unit_lbl = "real" if is_real else "nominal"
     g_key = "gesamt_netto_real" if is_real else "gesamt_netto_nom"
-    order = sorted(det_res.keys(), key=lambda k: det_res[k][g_key], reverse=False)  # unten nach oben
+    order = sorted(det_res.keys(), key=lambda k: det_res[k][g_key], reverse=False)
 
     entn = [det_res[k]["kum_entn_real" if is_real else "kum_entn_nom"] for k in order]
     rest = [det_res[k]["rest_netto_real" if is_real else "rest_netto_nom"] for k in order]
@@ -2312,53 +2467,53 @@ def plot_vermoegens_und_abzugszerlegung_plotly(det_res: Dict[str, Dict], is_real
         shared_yaxes=True,
         horizontal_spacing=0.10,
         subplot_titles=(
-            f"<b>Gesamtvermögen nach Steuern</b><br><span style='font-size:11.5px;color:#475569'>Entnahmen plus Restkapital ({unit_lbl})</span>",
-            f"<b>Steuern und direkte Produktkosten</b><br><span style='font-size:11.5px;color:#475569'>Ohne laufende prozentuale Guthabengebühren ({unit_lbl})</span>",
+            f"<b>Gesamtauszahlungen plus Endvermögen nach Steuern</b><br><span style='font-size:11.5px;color:#94A3B8'>Netto-Entnahmen plus Netto-Restkapital ({unit_lbl})</span>",
+            f"<b>Steuern und direkte Produktkosten</b><br><span style='font-size:11.5px;color:#94A3B8'>Ohne laufende prozentuale Guthabengebühren ({unit_lbl})</span>",
         ),
     )
 
     fig.add_trace(go.Bar(y=order, x=entn, orientation="h", name="Kumulierte Netto-Auszahlungen",
-                         marker_color="#0284C7", hovertemplate="%{x:,.0f} Euro"), row=1, col=1)
-    fig.add_trace(go.Bar(y=order, x=rest, orientation="h", name="Restkapital nach Steuern",
-                         marker_color="#0F766E", hovertemplate="%{x:,.0f} Euro"), row=1, col=1)
+                         marker_color="#38BDF8", hovertemplate="%{x:,.0f} Euro"), row=1, col=1)
+    fig.add_trace(go.Bar(y=order, x=rest, orientation="h", name="Netto-Restkapital am Ende",
+                         marker_color="#14B8A6", hovertemplate="%{x:,.0f} Euro"), row=1, col=1)
 
     fig.add_trace(go.Bar(y=order, x=dir_k, orientation="h", name="Direkte Kosten (Abschluss, Beitrag, Stück)",
-                         marker_color="#BE123C", hovertemplate="%{x:,.0f} Euro"), row=1, col=2)
+                         marker_color="#FB7185", hovertemplate="%{x:,.0f} Euro"), row=1, col=2)
     fig.add_trace(go.Bar(y=order, x=vap_s, orientation="h", name="Laufende Steuern (Vorabpauschale und Zinsen)",
-                         marker_color="#6D28D9", hovertemplate="%{x:,.0f} Euro"), row=1, col=2)
+                         marker_color="#A78BFA", hovertemplate="%{x:,.0f} Euro"), row=1, col=2)
     fig.add_trace(go.Bar(y=order, x=ent_s, orientation="h", name="Auszahlungssteuern",
-                         marker_color="#D97706", hovertemplate="%{x:,.0f} Euro"), row=1, col=2)
+                         marker_color="#F59E0B", hovertemplate="%{x:,.0f} Euro"), row=1, col=2)
     fig.add_trace(go.Bar(y=order, x=lat_s, orientation="h", name="Latente Steuer auf Restkapital",
-                         marker_color="#94A3B8", hovertemplate="%{x:,.0f} Euro"), row=1, col=2)
+                         marker_color="#64748B", hovertemplate="%{x:,.0f} Euro"), row=1, col=2)
 
     fig.update_layout(
-        template="plotly_white",
+        template="plotly_dark",
         separators=",.",
         barmode="stack",
-        paper_bgcolor="#FFFFFF",
-        plot_bgcolor="#FFFFFF",
-        font=dict(family="Inter, Segoe UI, sans-serif", size=12, color="#1E293B"),
-        height=500,
-        margin=dict(l=220, r=30, t=80, b=135),
+        paper_bgcolor="#111827",
+        plot_bgcolor="#0F172A",
+        font=dict(family="Inter, Segoe UI, sans-serif", size=12, color="#E2E8F0"),
+        height=550,
+        margin=dict(l=230, r=30, t=86, b=175),
+        hoverlabel=dict(bgcolor="#1E293B", bordercolor="#475569", font=dict(size=12, color="#F8FAFC")),
         legend=dict(
-            orientation="h", yanchor="top", y=-0.22, xanchor="left", x=0.0,
-            bgcolor="#F8FAFC", bordercolor="#DCE3EC", borderwidth=1,
-            font=dict(size=11, color="#1E293B"),
+            orientation="h", yanchor="top", y=-0.26, xanchor="left", x=0.0,
+            bgcolor="#162032", bordercolor="#334155", borderwidth=1,
+            font=dict(size=11, color="#E2E8F0"),
         ),
     )
     for ann in fig.layout.annotations:
-        ann.yshift = 10
-        ann.font.size = 13
+        ann.yshift = 12
+        ann.font.size = 12.5
+        ann.font.color = "#F8FAFC"
 
-    fig.update_xaxes(title_text=f"Euro ({unit_lbl})", tickformat=",.0f", showgrid=True, gridcolor="#E2E8F0", row=1, col=1)
-    fig.update_xaxes(title_text=f"Euro ({unit_lbl})", tickformat=",.0f", showgrid=True, gridcolor="#E2E8F0", row=1, col=2)
+    fig.update_xaxes(title_text=f"Euro ({unit_lbl})", title_standoff=12, tickformat=",.0f", showgrid=True, gridcolor="#1F2937", linecolor="#334155", row=1, col=1)
+    fig.update_xaxes(title_text=f"Euro ({unit_lbl})", title_standoff=12, tickformat=",.0f", showgrid=True, gridcolor="#1F2937", linecolor="#334155", row=1, col=2)
+    fig.update_yaxes(tickfont=dict(color="#E2E8F0"))
     return fig
 
 
 def plot_tornado_einfluss_plotly(df_tornado: pd.DataFrame, ziel_modus: str, is_real: bool) -> go.Figure:
-    """
-    NEUE ANSICHT 2: Tornado-Diagramm zur übersichtlichen Darstellung der Variablen-Abhängigkeiten.
-    """
     unit_lbl = "real" if is_real else "nominal"
     if ziel_modus.startswith("Vorteil"):
         col_l = "Delta_Real_Niedrig" if is_real else "Delta_Nom_Niedrig"
@@ -2369,46 +2524,77 @@ def plot_tornado_einfluss_plotly(df_tornado: pd.DataFrame, ziel_modus: str, is_r
         col_l = "Hyb_Real_Niedrig" if is_real else "Hyb_Nom_Niedrig"
         col_h = "Hyb_Real_Hoch" if is_real else "Hyb_Nom_Hoch"
         basis_v = float(df_tornado["Basis_Hyb_Real" if is_real else "Basis_Hyb_Nom"].iloc[0])
-        title_m = "Einfluss-Analyse (Tornado): Treiber des Gesamtvermögens (Hybrid-Modell)"
+        title_m = "Einfluss-Analyse (Tornado): Treiber von Gesamtauszahlungen plus Endvermögen (Hybrid)"
 
     df_s = df_tornado.copy()
     df_s["Span"] = (df_s[col_h] - df_s[col_l]).abs()
     df_s = df_s.sort_values("Span", ascending=True)
 
+    x_lo_vals = df_s[col_l].to_numpy()
+    x_hi_vals = df_s[col_h].to_numpy()
+    txt_lo = [f"{lbl}: {_fmt_delta_kurz(v)}" if abs(v) >= 500 else f"{lbl}: 0 Euro"
+              for lbl, v in zip(df_s["Label_Niedrig"], x_lo_vals)]
+    txt_hi = [f"{lbl}: {_fmt_delta_kurz(v)}" if abs(v) >= 500 else f"{lbl}: 0 Euro"
+              for lbl, v in zip(df_s["Label_Hoch"], x_hi_vals)]
+
     fig = go.Figure()
-    fig.add_vline(x=0.0, line_color="#1E293B", line_width=1.6)
+    fig.add_vline(x=0.0, line_color="#E2E8F0", line_width=1.6)
 
     fig.add_trace(go.Bar(
-        y=df_s["Variable"],
-        x=df_s[col_l],
+        y=df_s["Achse_Label"],
+        x=x_lo_vals,
         orientation="h",
-        name="Niedrigerer Parameterwert",
-        marker_color="#2563EB",
-        customdata=df_s["Label_Niedrig"],
-        hovertemplate="%{y}<br>Wert: %{customdata}<br>Änderung gegen Basis: %{x:+,.0f} Euro<extra></extra>",
+        name="Untere Intervallgrenze (niedrigerer Parameterwert)",
+        marker_color="#60A5FA",
+        text=txt_lo,
+        textposition="outside",
+        textfont=dict(size=10.5, color="#BFDBFE"),
+        cliponaxis=False,
+        customdata=np.column_stack([df_s["Variable"], df_s["Label_Basis"], df_s["Label_Niedrig"]]),
+        hovertemplate=(
+            "<b>%{customdata[0]}</b><br>"
+            "Aktuelle Basis: %{customdata[1]}<br>"
+            "Getestete Untergrenze: %{customdata[2]}<br>"
+            "Veränderung gegenüber Basis: %{x:+,.0f} Euro<extra></extra>"
+        ),
     ))
     fig.add_trace(go.Bar(
-        y=df_s["Variable"],
-        x=df_s[col_h],
+        y=df_s["Achse_Label"],
+        x=x_hi_vals,
         orientation="h",
-        name="Höherer Parameterwert",
-        marker_color="#0F766E",
-        customdata=df_s["Label_Hoch"],
-        hovertemplate="%{y}<br>Wert: %{customdata}<br>Änderung gegen Basis: %{x:+,.0f} Euro<extra></extra>",
+        name="Obere Intervallgrenze (höherer Parameterwert)",
+        marker_color="#2DD4BF",
+        text=txt_hi,
+        textposition="outside",
+        textfont=dict(size=10.5, color="#99F6E4"),
+        cliponaxis=False,
+        customdata=np.column_stack([df_s["Variable"], df_s["Label_Basis"], df_s["Label_Hoch"]]),
+        hovertemplate=(
+            "<b>%{customdata[0]}</b><br>"
+            "Aktuelle Basis: %{customdata[1]}<br>"
+            "Getestete Obergrenze: %{customdata[2]}<br>"
+            "Veränderung gegenüber Basis: %{x:+,.0f} Euro<extra></extra>"
+        ),
     ))
+
+    min_x = float(min(0.0, x_lo_vals.min(), x_hi_vals.min()))
+    max_x = float(max(0.0, x_lo_vals.max(), x_hi_vals.max()))
+    span_x = max(10_000.0, max_x - min_x)
 
     layout = _base_plotly_layout(
         title_main=title_m,
-        title_sub=f"Abweichung vom aktuellen Basisszenario ({_fmt_eur(basis_v)}, {unit_lbl}) bei Einzelvariation jeder Variable",
+        title_sub=f"Aktueller Basiswert: {_fmt_eur(basis_v)} ({unit_lbl}) | Jede Variable wird einzeln im angegebenen Intervall variiert",
         x_title=f"Veränderung gegenüber aktuellem Basisszenario (Euro, {unit_lbl})",
         y_title="",
-        height=490, bottom_margin=120, legend_y=-0.24,
+        height=580, bottom_margin=145, legend_y=-0.22,
     )
-    layout["barmode"] = "overlay"
+    layout["barmode"] = "relative"
     layout["hovermode"] = "closest"
-    layout["margin"]["l"] = 215
+    layout["margin"]["l"] = 275
+    layout["margin"]["r"] = 55
     layout["xaxis"]["tickformat"] = "+,.0f"
     layout["xaxis"]["ticksuffix"] = " Euro"
+    layout["xaxis"]["range"] = [min_x - span_x * 0.30, max_x + span_x * 0.30]
     layout["yaxis"]["tickformat"] = ""
     fig.update_layout(**layout)
     return fig
@@ -2417,56 +2603,62 @@ def plot_tornado_einfluss_plotly(df_tornado: pd.DataFrame, ziel_modus: str, is_r
 def plot_strategie_verteilung_vergleich_plotly(
     summary_df: pd.DataFrame, methode_label: str, unit_lbl: str
 ) -> go.Figure:
-    """
-    NEUE ANSICHT 3 (Methoden A & B): Perzentil-Vergleich (P10 – Median – P90) aller 5 Strategien auf einen Blick.
-    """
-    df_s = summary_df.sort_values("Median Gesamtvermögen nach Steuern (Euro)", ascending=True)
+    col_med = "Median Gesamtauszahlungen plus Endvermögen nach Steuern (Euro)"
+    col_p10 = "10. Perzentil Gesamtauszahlungen plus Endvermögen nach Steuern (Euro)"
+    col_p90 = "90. Perzentil Gesamtauszahlungen plus Endvermögen nach Steuern (Euro)"
+    col_entn = "Median kumulierte Netto-Auszahlungen (Euro)"
+    col_rest = "Median Netto-Endvermögen am Laufzeitende (Euro)"
+
+    df_s = summary_df.sort_values(col_med, ascending=True)
     y_lbls = df_s["Strategie"].tolist()
-    p10 = df_s["10. Perzentil Gesamtvermögen nach Steuern (Euro)"].to_numpy()
-    med = df_s["Median Gesamtvermögen nach Steuern (Euro)"].to_numpy()
-    p90 = df_s["90. Perzentil Gesamtvermögen nach Steuern (Euro)"].to_numpy()
+    p10 = df_s[col_p10].to_numpy()
+    med = df_s[col_med].to_numpy()
+    p90 = df_s[col_p90].to_numpy()
+    m_entn = df_s[col_entn].to_numpy()
+    m_rest = df_s[col_rest].to_numpy()
     pleite_col = [c for c in df_s.columns if "Pleitewahrscheinlichkeit" in c][0]
     pleiten = df_s[pleite_col].to_numpy()
 
     fig = go.Figure()
-    # Balken von P10 bis P90
     fig.add_trace(go.Bar(
         y=y_lbls,
         x=p90 - p10,
         base=p10,
         orientation="h",
         name="Kernbereich (10. bis 90. Perzentil)",
-        marker=dict(color="rgba(15, 118, 110, 0.24)", line=dict(color="#0F766E", width=1.4)),
-        customdata=np.column_stack([p10, med, p90, pleiten]),
+        marker=dict(color="rgba(45, 212, 191, 0.22)", line=dict(color="#2DD4BF", width=1.5)),
+        customdata=np.column_stack([p10, med, p90, m_entn, m_rest, pleiten]),
         hovertemplate=(
             "<b>%{y}</b><br>"
             "10. Perzentil (Pechpfad): %{customdata[0]:,.0f} Euro<br>"
-            "Median: %{customdata[1]:,.0f} Euro<br>"
+            "<b>Median Gesamtnutzen nach Steuern: %{customdata[1]:,.0f} Euro</b><br>"
+            "  davon Median Netto-Auszahlungen: %{customdata[3]:,.0f} Euro<br>"
+            "  davon Median Netto-Endvermögen: %{customdata[4]:,.0f} Euro<br>"
             "90. Perzentil (Glückspfad): %{customdata[2]:,.0f} Euro<br>"
-            "Pleitewahrscheinlichkeit: %{customdata[3]:.1f} Prozent<extra></extra>"
+            "Pleitewahrscheinlichkeit: %{customdata[5]:.1f} Prozent<extra></extra>"
         ),
     ))
     fig.add_trace(go.Scatter(
         y=y_lbls,
         x=med,
         mode="markers+text",
-        name="Median (mittleres Ergebnis)",
-        marker=dict(color="#0F766E", size=12, line=dict(color="#FFFFFF", width=1.5)),
+        name="Median (kumulierte Netto-Auszahlungen plus Netto-Endvermögen)",
+        marker=dict(color="#2DD4BF", size=12, line=dict(color="#0F172A", width=1.5)),
         text=[f"Median: {_fmt_eur(m)}" for m in med],
         textposition="top center",
-        textfont=dict(size=10.5, color="#1E293B"),
+        textfont=dict(size=10.5, color="#F8FAFC"),
         hoverinfo="skip",
     ))
 
     layout = _base_plotly_layout(
         title_main=f"{methode_label}: Vergleich der Schwankungsbreite aller Strategien",
-        title_sub=f"Balken = Kernbereich vom 10. bis 90. Perzentil | Punkt = Median ({unit_lbl})",
-        x_title=f"Gesamtvermögen nach Steuern (Euro, {unit_lbl})",
+        title_sub=f"Kennzahl = Kumulierte Netto-Auszahlungen plus Netto-Endvermögen am Laufzeitende ({unit_lbl}) | Balken = 10. bis 90. Perzentil",
+        x_title=f"Gesamtauszahlungen nach Steuern plus Endvermögen nach Steuern (Euro, {unit_lbl})",
         y_title="",
-        height=470, bottom_margin=120, legend_y=-0.24,
+        height=520, bottom_margin=145, legend_y=-0.24,
     )
     layout["hovermode"] = "closest"
-    layout["margin"]["l"] = 225
+    layout["margin"]["l"] = 235
     layout["xaxis"]["tickformat"] = ",.0f"
     layout["xaxis"]["ticksuffix"] = " Euro"
     layout["yaxis"]["tickformat"] = ""
@@ -2486,15 +2678,19 @@ def plot_heatmap_duo_plotly(
         shared_yaxes=True,
         horizontal_spacing=0.11,
         subplot_titles=(
-            f"<b>Hybrid minus Freies ETF-Depot</b><br><span style='font-size:11.5px;color:#475569'>Unterschied in Tausend Euro ({unit_label})</span>",
-            f"<b>Altersvorsorgedepot komplett minus Freies ETF-Depot</b><br><span style='font-size:11.5px;color:#475569'>Unterschied in Tausend Euro ({unit_label})</span>",
+            f"<b>Hybrid minus Freies ETF-Depot</b><br><span style='font-size:11.5px;color:#94A3B8'>Unterschied in Tausend Euro ({unit_label})</span>",
+            f"<b>Altersvorsorgedepot komplett minus Freies ETF-Depot</b><br><span style='font-size:11.5px;color:#94A3B8'>Unterschied in Tausend Euro ({unit_label})</span>",
         ),
     )
 
     colorscale = [
-        [0.0, "#B91C1C"], [0.25, "#F87171"], [0.45, "#FEF3C7"],
-        [0.50, "#FFFFFF"],
-        [0.55, "#DCFCE7"], [0.75, "#34D399"], [1.0, "#0F766E"],
+        [0.0, "#991B1B"],
+        [0.25, "#B91C1C"],
+        [0.44, "#451A1A"],
+        [0.50, "#1E293B"],
+        [0.56, "#134E4A"],
+        [0.75, "#0F766E"],
+        [1.0, "#047857"],
     ]
 
     for col_idx, mat in [(1, df_hyb), (2, df_av)]:
@@ -2505,13 +2701,14 @@ def plot_heatmap_duo_plotly(
             go.Heatmap(
                 z=vals, x=list(mat.columns), y=list(mat.index),
                 text=text_vals, texttemplate="%{text}",
-                textfont=dict(size=11, color="#0F172A"),
+                textfont=dict(size=11, color="#F8FAFC"),
                 customdata=custom_gew, colorscale=colorscale,
                 zmid=0.0, zmin=-z_lim, zmax=z_lim,
                 showscale=(col_idx == 2),
                 colorbar=dict(
-                    title=dict(text=f"Vorteil in Tausend Euro<br>({unit_label})", side="right"),
-                    ticksuffix=" T Euro", thickness=16, len=0.92,
+                    title=dict(text=f"Vorteil in Tausend Euro<br>({unit_label})", side="right", font=dict(color="#CBD5E1")),
+                    ticksuffix=" T Euro", tickfont=dict(color="#CBD5E1"),
+                    thickness=16, len=0.92,
                 ) if col_idx == 2 else None,
                 xgap=2, ygap=2,
                 hovertemplate=(
@@ -2525,13 +2722,15 @@ def plot_heatmap_duo_plotly(
         )
 
     fig.update_layout(
-        template="plotly_white", separators=",.", paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
-        font=dict(family="Inter, Segoe UI, sans-serif", size=12, color="#1E293B"),
-        height=520, margin=dict(l=78, r=55, t=88, b=78),
+        template="plotly_dark", separators=",.", paper_bgcolor="#111827", plot_bgcolor="#0F172A",
+        font=dict(family="Inter, Segoe UI, sans-serif", size=12, color="#E2E8F0"),
+        hoverlabel=dict(bgcolor="#1E293B", bordercolor="#475569", font=dict(size=12, color="#F8FAFC")),
+        height=540, margin=dict(l=82, r=60, t=92, b=82),
     )
     for ann in fig.layout.annotations:
         ann.yshift = 12
         ann.font.size = 13
+        ann.font.color = "#F8FAFC"
 
     fig.update_xaxes(title_text="Jährliche Depotgebühr<br>Altersvorsorgedepot", title_standoff=10, row=1, col=1)
     fig.update_xaxes(title_text="Jährliche Depotgebühr<br>Altersvorsorgedepot", title_standoff=10, row=1, col=2)
@@ -2562,30 +2761,30 @@ def plot_fan_chart_plotly(
     p95 = np.percentile(pfad_matrix, 95, axis=0)
     p_max = np.max(pfad_matrix, axis=0)
 
-    c_main = COLORS.get(strategie, "#0F766E")
+    c_main = COLORS.get(strategie, "#2DD4BF")
     fig = go.Figure()
 
     u_start = max(float(x_grid[0]), split_x - float(umschichtung_jahre)) if (hat_umschichtung and umschichtung_jahre > 0) else split_x
-    fig.add_vrect(x0=float(x_grid[0]), x1=u_start, fillcolor="#EFF6FF", opacity=0.45, layer="below", line_width=0)
+    fig.add_vrect(x0=float(x_grid[0]), x1=u_start, fillcolor="rgba(59, 130, 246, 0.08)", layer="below", line_width=0)
     if u_start < split_x:
-        fig.add_vrect(x0=u_start, x1=split_x, fillcolor="#F3E8FF", opacity=0.55, layer="below", line_width=0)
-        fig.add_vline(x=u_start, line_dash="dot", line_color="#7C3AED", line_width=1.2)
-    fig.add_vrect(x0=split_x, x1=float(x_grid[-1]), fillcolor="#FEFCE8", opacity=0.48, layer="below", line_width=0)
-    fig.add_vline(x=split_x, line_dash="dash", line_color="#475569", line_width=1.4)
+        fig.add_vrect(x0=u_start, x1=split_x, fillcolor="rgba(167, 139, 250, 0.13)", layer="below", line_width=0)
+        fig.add_vline(x=u_start, line_dash="dot", line_color="#A78BFA", line_width=1.2)
+    fig.add_vrect(x0=split_x, x1=float(x_grid[-1]), fillcolor="rgba(245, 158, 11, 0.08)", layer="below", line_width=0)
+    fig.add_vline(x=split_x, line_dash="dash", line_color="#94A3B8", line_width=1.4)
 
     fig.add_annotation(x=0.015, y=0.96, xref="paper", yref="paper", text="<b>Einzahlphase</b>",
                        showarrow=False, xanchor="left", yanchor="top",
-                       font=dict(size=11, color="#1E3A8A"), bgcolor="rgba(255,255,255,0.88)", bordercolor="#BFDBFE", borderpad=3)
+                       font=dict(size=11, color="#93C5FD"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#1D4ED8", borderpad=4)
     if u_start < split_x:
         mid_u = (u_start + split_x) / 2.0
         x_frac = (mid_u - float(x_grid[0])) / max(1.0, float(x_grid[-1] - x_grid[0]))
         if 0.18 < x_frac < 0.82:
             fig.add_annotation(x=x_frac, y=0.96, xref="paper", yref="paper", text="<b>Umschichtung</b>",
                                showarrow=False, xanchor="center", yanchor="top",
-                               font=dict(size=10.5, color="#5B21B6"), bgcolor="rgba(255,255,255,0.90)", bordercolor="#DDD6FE", borderpad=3)
+                               font=dict(size=10.5, color="#DDD6FE"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#7C3AED", borderpad=4)
     fig.add_annotation(x=0.985, y=0.96, xref="paper", yref="paper", text="<b>Auszahlphase</b>",
                        showarrow=False, xanchor="right", yanchor="top",
-                       font=dict(size=11, color="#854D0E"), bgcolor="rgba(255,255,255,0.88)", bordercolor="#FDE68A", borderpad=3)
+                       font=dict(size=11, color="#FCD34D"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#B45309", borderpad=4)
 
     step = max(1, n_pfade // max_spaghetti)
     spag_x, spag_y = [], []
@@ -2595,28 +2794,28 @@ def plot_fan_chart_plotly(
     fig.add_trace(go.Scatter(
         x=spag_x, y=spag_y, mode="lines",
         name=f"Einzelne Simulationen (Auswahl aus {n_pfade})",
-        line=dict(color="rgba(148, 163, 184, 0.30)", width=1.0), hoverinfo="skip",
+        line=dict(color="rgba(148, 163, 184, 0.22)", width=1.0), hoverinfo="skip",
     ))
 
     fig.add_trace(go.Scatter(x=x_grid, y=p90, mode="lines", name=f"90. Perzentil (Ende: {_fmt_eur(p90[-1])})",
-                             line=dict(color="#0284C7", dash="dash", width=1.6), hovertemplate="%{y:,.0f} Euro"))
+                             line=dict(color="#38BDF8", dash="dash", width=1.7), hovertemplate="%{y:,.0f} Euro"))
     fig.add_trace(go.Scatter(x=x_grid, y=p10, mode="lines", name=f"10. Perzentil (Ende: {_fmt_eur(p10[-1])})",
-                             line=dict(color="#C2410C", dash="dash", width=1.6), fill="tonexty",
-                             fillcolor="rgba(15, 118, 110, 0.12)", hovertemplate="%{y:,.0f} Euro"))
+                             line=dict(color="#FB923C", dash="dash", width=1.7), fill="tonexty",
+                             fillcolor="rgba(45, 212, 191, 0.11)", hovertemplate="%{y:,.0f} Euro"))
     fig.add_trace(go.Scatter(x=x_grid, y=p_max, mode="lines", name=f"Maximum (Ende: {_fmt_eur(p_max[-1])})",
-                             line=dict(color="#15803D", dash="dot", width=1.5), hovertemplate="%{y:,.0f} Euro"))
+                             line=dict(color="#4ADE80", dash="dot", width=1.5), hovertemplate="%{y:,.0f} Euro"))
     fig.add_trace(go.Scatter(x=x_grid, y=p_mean, mode="lines", name=f"Mittelwert (Ende: {_fmt_eur(p_mean[-1])})",
-                             line=dict(color="#D97706", dash="dashdot", width=2.2), hovertemplate="%{y:,.0f} Euro"))
+                             line=dict(color="#FBBF24", dash="dashdot", width=2.2), hovertemplate="%{y:,.0f} Euro"))
     fig.add_trace(go.Scatter(x=x_grid, y=p50, mode="lines", name=f"Median (Ende: {_fmt_eur(p50[-1])})",
                              line=dict(color=c_main, dash="solid", width=3.0), hovertemplate="%{y:,.0f} Euro"))
     fig.add_trace(go.Scatter(x=x_grid, y=p_min, mode="lines", name=f"Minimum (Ende: {_fmt_eur(p_min[-1])})",
-                             line=dict(color="#B91C1C", dash="dot", width=1.6), hovertemplate="%{y:,.0f} Euro"))
+                             line=dict(color="#FB7185", dash="dot", width=1.6), hovertemplate="%{y:,.0f} Euro"))
 
     layout = _base_plotly_layout(
-        title_main=f"{methode_label}: Simulierte Zeitreihen und Schwankungsbreite",
+        title_main=f"{methode_label}: Simulierte Kapitalstock-Zeitreihen",
         title_sub=f"Strategie: {strategie} | Darstellung: {wert_typ} | {n_pfade} Simulationen",
         x_title=x_label, y_title=f"Netto-Kapitalstock ({wert_typ})",
-        height=630, bottom_margin=175, legend_y=-0.20,
+        height=660, bottom_margin=200, legend_y=-0.22,
     )
     layout["yaxis"]["ticksuffix"] = " Euro"
     if y_skala.startswith("Logarithmisch"):
@@ -2645,7 +2844,7 @@ def plot_pleite_kurve_plotly(pleite_df: pd.DataFrame, x_label: str, titel_haupt:
     layout = _base_plotly_layout(
         title_main=titel_haupt, title_sub=titel_unter,
         x_title=x_label, y_title="Pleitewahrscheinlichkeit (Prozent)",
-        height=520, bottom_margin=155, legend_y=-0.24,
+        height=550, bottom_margin=175, legend_y=-0.26,
     )
     layout["yaxis"]["tickformat"] = ".0f"
     layout["yaxis"]["ticksuffix"] = " %"
@@ -2661,19 +2860,19 @@ def plot_einzelprodukt_verlauf_plotly(
     key_b = "m_brutto_real" if is_real else "m_brutto_nom"
     key_n = "m_netto_real" if is_real else "m_netto_nom"
     unit_lbl = "real, heutige Kaufkraft" if is_real else "nominal, künftige Euro"
-    c_main = COLORS.get(produkt_name, "#0F766E")
+    c_main = COLORS.get(produkt_name, "#2DD4BF")
 
     fig = go.Figure()
-    fig.add_vrect(x0=0, x1=anspar_jahre, fillcolor="#EFF6FF", opacity=0.45, layer="below", line_width=0)
-    fig.add_vrect(x0=anspar_jahre, x1=float(jahre_x[-1]), fillcolor="#FEFCE8", opacity=0.45, layer="below", line_width=0)
-    fig.add_vline(x=anspar_jahre, line_dash="dash", line_color="#475569", line_width=1.3)
+    fig.add_vrect(x0=0, x1=anspar_jahre, fillcolor="rgba(59, 130, 246, 0.08)", layer="below", line_width=0)
+    fig.add_vrect(x0=anspar_jahre, x1=float(jahre_x[-1]), fillcolor="rgba(245, 158, 11, 0.08)", layer="below", line_width=0)
+    fig.add_vline(x=anspar_jahre, line_dash="dash", line_color="#94A3B8", line_width=1.3)
 
     fig.add_annotation(x=0.015, y=0.96, xref="paper", yref="paper", text="<b>Einzahlphase</b>",
                        showarrow=False, xanchor="left", yanchor="top",
-                       font=dict(size=11, color="#1E3A8A"), bgcolor="rgba(255,255,255,0.85)", bordercolor="#BFDBFE", borderpad=3)
+                       font=dict(size=11, color="#93C5FD"), bgcolor="rgba(15, 23, 42, 0.88)", bordercolor="#1D4ED8", borderpad=4)
     fig.add_annotation(x=0.985, y=0.96, xref="paper", yref="paper", text="<b>Auszahlphase</b>",
                        showarrow=False, xanchor="right", yanchor="top",
-                       font=dict(size=11, color="#854D0E"), bgcolor="rgba(255,255,255,0.85)", bordercolor="#FDE68A", borderpad=3)
+                       font=dict(size=11, color="#FCD34D"), bgcolor="rgba(15, 23, 42, 0.88)", bordercolor="#B45309", borderpad=4)
 
     fig.add_trace(go.Scatter(x=jahre_x, y=res_produkt[key_b], mode="lines",
                              name=f"{produkt_name} – Brutto vor Auszahlungssteuer",
@@ -2681,17 +2880,17 @@ def plot_einzelprodukt_verlauf_plotly(
     fig.add_trace(go.Scatter(x=jahre_x, y=res_produkt[key_n], mode="lines",
                              name=f"{produkt_name} – Netto nach latenten Steuern",
                              line=dict(color=c_main, dash="solid", width=2.8), fill="tonexty",
-                             fillcolor="rgba(15, 118, 110, 0.10)", hovertemplate="%{y:,.0f} Euro"))
+                             fillcolor="rgba(45, 212, 191, 0.10)", hovertemplate="%{y:,.0f} Euro"))
     if produkt_name != "Freies ETF-Depot":
         fig.add_trace(go.Scatter(x=jahre_x, y=res_benchmark[key_n], mode="lines",
                                  name="Vergleich: Freies ETF-Depot (Netto)",
-                                 line=dict(color="#64748B", dash="dot", width=2.1), hovertemplate="%{y:,.0f} Euro"))
+                                 line=dict(color="#94A3B8", dash="dot", width=2.1), hovertemplate="%{y:,.0f} Euro"))
 
     layout = _base_plotly_layout(
         title_main=f"Kapitalstock-Verlauf: {produkt_name}",
         title_sub=f"Feste Rendite: {feste_rendite_pa * 100:.2f} Prozent vor Produktkosten | Darstellung: {unit_lbl}".replace(".", ","),
         x_title="Simulationsjahr", y_title=f"Kapitalstock ({unit_lbl})",
-        height=520, bottom_margin=135, legend_y=-0.24,
+        height=540, bottom_margin=155, legend_y=-0.25,
     )
     layout["yaxis"]["ticksuffix"] = " Euro"
     layout["yaxis"]["rangemode"] = "tozero"
@@ -2700,7 +2899,7 @@ def plot_einzelprodukt_verlauf_plotly(
 
 
 # =============================================================================
-# 7. PRODUKT-DOSSIERS
+# 7. PRODUKT-DOSSIERS (MIT UMBRECHENDEN HTML-ERKLÄRUNGSTABELLEN)
 # =============================================================================
 
 def _step_html(titel: str, text: str) -> str:
@@ -2745,7 +2944,7 @@ def render_produkt_detailseite(
     _render_kpi_grid([
         (f"Kapital zu Rentenbeginn vor Steuern ({unit_short})", _fmt_eur(rb_b), f"Bei {feste_rendite_pa * 100:.2f} Prozent fester Rendite".replace(".", ","), False),
         (f"Kapital zu Rentenbeginn nach Steuern ({unit_short})", _fmt_eur(rb_n), "Sofortiger Liquidationswert", False),
-        (f"Gesamtvermögen nach Steuern ({unit_short})", _fmt_eur(gn), "Summe aus Entnahmen und Restkapital", produkt_name == "Hybrid (Altersvorsorgedepot und ETF)"),
+        (f"Gesamtauszahlungen plus Endvermögen nach Steuern ({unit_short})", _fmt_eur(gn), "Kumulierte Netto-Entnahmen plus Restkapital", produkt_name == "Hybrid (Altersvorsorgedepot und ETF)"),
         (f"Unterschied zum freien ETF-Depot ({unit_short})", f"{(gn - gn_etf):+,.0f} Euro".replace(",", "."), status_txt, False),
     ])
 
@@ -2759,6 +2958,8 @@ def render_produkt_detailseite(
         if steuer.progressiver_est_tarif
         else f"Pauschaler Grenzsteuersatz von {steuer.eff_est_alter_flach * 100:.1f} Prozent".replace(".", ",")
     )
+
+    col_w = ["22%", "26%", "34%", "18%"]
 
     if produkt_name == "Hybrid (Altersvorsorgedepot und ETF)":
         st.markdown("### 1. Grundidee, Umschichtung und Steuerlogik")
@@ -2776,10 +2977,15 @@ def render_produkt_detailseite(
             unsafe_allow_html=True,
         )
         st.markdown("### 2. Abweichungen zur Realität")
-        st.dataframe(pd.DataFrame([
-            ("Entnahmereihenfolge im Alter", "Proportionale Entnahme aus beiden Töpfen.", "Zeitlich gestaffeltes Entsparen kann die Steuerlast in der Praxis weiter senken.", "Leicht zu vorsichtig"),
-            ("Auszahlungsregeln ab 2027", "Vollständig flexible monatliche Entnahme.", "Gesetzlich sind Auszahlungsplan bis mindestens Alter 85 oder Leibrente vorgesehen.", "Im Modell flexibler"),
-        ], columns=["Aspekt", "Abbildung im Modell", "Realität in Deutschland", "Verzerrungsrichtung"]), use_container_width=True, hide_index=True)
+        render_doc_table(
+            ["Aspekt", "Abbildung im Modell", "Realität in Deutschland", "Verzerrungsrichtung"],
+            [
+                ("Entnahmereihenfolge im Alter", "Proportionale Entnahme aus beiden Töpfen ab Rentenbeginn.", "Zeitlich gestaffeltes Entsparen (erst freies Depot, später Altersvorsorgedepot) kann die Steuerlast in der Praxis weiter senken.", "Leicht zu vorsichtig"),
+                ("Auszahlungsregeln ab 2027", "Vollständig flexible monatliche Entnahme bis zum Simulationsende.", "Gesetzlich sind Auszahlungsplan mindestens bis Alter 85 oder lebenslange Leibrente sowie maximal 30 Prozent Einmalentnahme vorgesehen.", "Im Modell flexibler"),
+                ("Anpassung der Fördergrenzen", f"Fördergrenze steigt um {makro.dynamik_foerdergrenze_pa * 100:.1f} Prozent pro Jahr.", "Politische Erhöhungen über 30 bis 60 Jahre sind wahrscheinlich, aber nicht sicher planbar.", "Bei 0 Prozent konservativ"),
+            ],
+            col_widths=col_w,
+        )
 
     elif produkt_name == "Altersvorsorgedepot komplett":
         st.markdown("### 1. Grundidee, Umschichtung und Steuerlogik")
@@ -2794,10 +3000,15 @@ def render_produkt_detailseite(
             unsafe_allow_html=True,
         )
         st.markdown("### 2. Abweichungen zur Realität")
-        st.dataframe(pd.DataFrame([
-            ("Einzahlungshöchstgrenze", "Unbegrenzte Überzahlungen zugelassen.", "Im Reformkonzept sind jährliche Höchstgrenzen (zum Beispiel 6.840 Euro pro Jahr) vorgesehen.", "Bei hohen Sparraten zu optimistisch"),
-            ("BMF-Anwendungsschreiben ab 2027", "Pauschale Hälfteregel für ungeförderte Auszahlpläne.", "Endgültige Verwaltungsregeln stehen noch aus.", "Rechtliche Detailunsicherheit"),
-        ], columns=["Aspekt", "Abbildung im Modell", "Realität in Deutschland", "Verzerrungsrichtung"]), use_container_width=True, hide_index=True)
+        render_doc_table(
+            ["Aspekt", "Abbildung im Modell", "Realität in Deutschland", "Verzerrungsrichtung"],
+            [
+                ("Einzahlungshöchstgrenze", "Unbegrenzte Überzahlungen im Modell zugelassen.", "Im Reformkonzept sind jährliche Höchstgrenzen (zum Beispiel 6.840 Euro pro Jahr) vorgesehen.", "Bei hohen Sparraten zu optimistisch"),
+                ("BMF-Anwendungsschreiben ab 2027", "Pauschale Hälfteregel für ungeförderte Auszahlpläne.", "Die endgültigen steuerlichen Verwaltungsregeln für befristete Auszahlpläne stehen noch aus.", "Rechtliche Detailunsicherheit"),
+                ("Geldmarkt im Depot", "Sicherer Anteil mit Tagesgeldzins ohne Geldmarkt-TER gerechnet.", "Im Depot wird der sichere Teil typischerweise über einen Geldmarkt-ETF (ca. 0,10 Prozent Fondskosten) abgebildet.", "Geringfügig zu optimistisch"),
+            ],
+            col_widths=col_w,
+        )
 
     elif produkt_name == "Freies ETF-Depot":
         eff_etf_tax = (1.0 - steuer.teilfreistellung_depot) * steuer.abgeltungssteuer * 100.0
@@ -2814,10 +3025,14 @@ def render_produkt_detailseite(
             unsafe_allow_html=True,
         )
         st.markdown("### 2. Abweichungen zur Realität")
-        st.dataframe(pd.DataFrame([
-            ("Keine FIFO-Optimierung über mehrere ETFs", "Alle Käufe liegen in einem einzigen ETF.", "In der Praxis lassen sich über ETF-Wechsel oder Teildepotüberträge jüngere Tranchen zuerst verkaufen.", "Leicht zu vorsichtig für das freie Depot"),
-            ("Kirchensteuer auf Kapitalerträge", "Standardmäßig 26,375 Prozent (anpassbar).", "Mit Kirchensteuer steigt der Satz auf rund 27,82 beziehungsweise 27,99 Prozent.", "Ohne Anpassung leicht zu optimistisch"),
-        ], columns=["Aspekt", "Abbildung im Modell", "Realität in Deutschland", "Verzerrungsrichtung"]), use_container_width=True, hide_index=True)
+        render_doc_table(
+            ["Aspekt", "Abbildung im Modell", "Realität in Deutschland", "Verzerrungsrichtung"],
+            [
+                ("Keine FIFO-Optimierung über mehrere ETFs", "Alle Käufe liegen in einem einzigen Wertpapier ohne Teildepotübertrag.", "In der Praxis lassen sich über ETF-Wechsel alle 5 bis 10 Jahre oder Teildepotüberträge jüngere, steuerärmere Tranchen zuerst verkaufen.", "Leicht zu vorsichtig für das freie Depot"),
+                ("Kirchensteuer auf Kapitalerträge", "Standardmäßig 26,375 Prozent (im Seitenmenü anpassbar).", "Mit Kirchensteuer steigt die Abgeltungssteuer auf rund 27,82 beziehungsweise 27,99 Prozent.", "Ohne Anpassung leicht zu optimistisch"),
+            ],
+            col_widths=col_w,
+        )
 
     elif produkt_name == "Schicht 3 Nettopolice":
         eff_s3_tax = (1.0 - steuer.teilfreistellung_schicht3) * steuer.halbeinkuenfte_faktor * est_eff_alt * 100.0
@@ -2834,10 +3049,15 @@ def render_produkt_detailseite(
             unsafe_allow_html=True,
         )
         st.markdown("### 2. Abweichungen zur Realität")
-        st.dataframe(pd.DataFrame([
-            ("Einmaliges Vermittlungshonorar", "Nicht vom Startkapital abgezogen.", "In der Praxis fällt meist ein einmaliges Honorar (150 bis 1.500 Euro) an.", "Leicht zu optimistisch"),
-            ("Mindestentnahmen", "Auf den Euro genau flexibel modelliert.", "Versicherer verlangen oft Mindestentnahmen (500 bis 1.000 Euro) oder ein Mindestrestguthaben.", "Im Modell flexibler"),
-        ], columns=["Aspekt", "Abbildung im Modell", "Realität in Deutschland", "Verzerrungsrichtung"]), use_container_width=True, hide_index=True)
+        render_doc_table(
+            ["Aspekt", "Abbildung im Modell", "Realität in Deutschland", "Verzerrungsrichtung"],
+            [
+                ("Einmaliges Vermittlungshonorar", "Nicht vom Startkapital abgezogen.", "In der Praxis fällt für die Vermittlung meist ein einmaliges Honorar (rund 150 bis 1.500 Euro) an.", "Leicht zu optimistisch"),
+                ("Mindestentnahmen und Restguthaben", "Auf den Euro genau flexibel modelliert.", "Versicherer verlangen bei Teilentnahmen oft Mindestbeträge (500 bis 1.000 Euro) oder ein Mindestrestguthaben.", "Im Modell flexibler"),
+                ("Teilfreistellung bei hohem Geldmarkt-Anteil", "15 Prozent pauschal auf das gesamte Vertragsguthaben.", "Bei sehr geringer Aktienquote gelten für reine Geldmarkt- oder Sicherungsvermögen teils abweichende steuerliche Einordnungen.", "Bei geringer Aktienquote leicht zu optimistisch"),
+            ],
+            col_widths=col_w,
+        )
 
     else:
         eff_s3_tax = (1.0 - steuer.teilfreistellung_schicht3) * steuer.halbeinkuenfte_faktor * est_eff_alt * 100.0
@@ -2855,14 +3075,19 @@ def render_produkt_detailseite(
             unsafe_allow_html=True,
         )
         st.markdown("### 2. Abweichungen zur Realität")
-        st.dataframe(pd.DataFrame([
-            ("Dynamik-Abschlusskosten", "Alpha wird einmalig auf die ersten 60 Monate verteilt.", "Reale Bruttopolicen berechnen oft bei jeder jährlichen Beitragsdynamik erneut Abschlusskosten.", "Noch etwas zu optimistisch"),
-            ("Individuelle Tarifkonditionen", "Typische Näherungswerte voreingestellt.", "Verbindlich ist ausschließlich das individuelle Produktinformationsblatt (im Seitenmenü anpassbar).", "Individuell konfigurierbar"),
-        ], columns=["Aspekt", "Abbildung im Modell", "Realität in Deutschland", "Verzerrungsrichtung"]), use_container_width=True, hide_index=True)
+        render_doc_table(
+            ["Aspekt", "Abbildung im Modell", "Realität in Deutschland", "Verzerrungsrichtung"],
+            [
+                ("Dynamik-Abschlusskosten", "Alpha wird einmalig auf die ersten 60 Monate verteilt.", "Reale Bruttopolicen berechnen bei jeder jährlichen Beitragsdynamik oft erneut Abschlusskosten auf den Erhöhungsbetrag.", "Noch etwas zu optimistisch"),
+                ("Individuelle Tarifkonditionen", "Typische Näherungswerte voreingestellt.", "Verbindlich ist ausschließlich das individuelle Produktinformationsblatt (alle Kostensätze sind im Seitenmenü anpassbar).", "Individuell konfigurierbar"),
+                ("Vorzeitige Kündigung", "Vertrag wird durchgehend bis Rentenbeginn gehalten.", "Bei Kündigung in den ersten 5 bis 10 Jahren entstehen durch die vorab einbehaltenen Abschlusskosten oft hohe Rückkaufswert-Verluste.", "Storno-Risiko nicht abgebildet"),
+            ],
+            col_widths=col_w,
+        )
 
 
 # =============================================================================
-# 8. HAUPTANWENDUNG (KLARE SIDEBAR-HIERARCHIE: LAUFZEITEN OBEN, DATENQUELLE UNTEN)
+# 8. HAUPTANWENDUNG
 # =============================================================================
 
 def main() -> None:
@@ -2873,30 +3098,35 @@ def main() -> None:
     )
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
-    # --- SIDEBAR: 7 KLAR GETRENNTE BEREICHE (LAUFZEITEN & METHODEN GANZ OBEN!) ---
+    # --- SIDEBAR: 7 KLAR GETRENNTE BEREICHE ---
     st.sidebar.markdown("### Simulationsparameter")
     st.sidebar.markdown('<div class="sidebar-caption">Alle Stellschrauben live anpassbar</div>', unsafe_allow_html=True)
 
     with st.sidebar.expander("1. Laufzeiten und Methoden-Parameter", expanded=True):
         st.markdown("**Deterministischer Vergleich (feste Rendite)**")
-        det_rendite_pct = st.slider("Feste Jahresrendite vor Produktkosten (Prozent)", 0.0, 12.0, 7.0, 0.25)
-        det_anspar_j = st.slider("Anspardauer deterministisch (Jahre)", 10, 45, 30, 1)
-        det_entn_j = st.slider("Entnahmedauer deterministisch (Jahre)", 10, 35, 20, 1)
+        det_rendite_pct = st.slider("Feste Jahresrendite vor Produktkosten (Prozent)", 0.0, 15.0, 7.0, 0.25)
+        det_anspar_j = st.slider("Anspardauer deterministisch (Jahre)", 5, 65, 30, 1)
+        det_entn_j = st.slider("Entnahmedauer deterministisch (Jahre)", 5, 50, 20, 1)
         st.markdown("---")
         st.markdown("**Methode A: Rollierende Startmonate**")
-        roll_anspar_j = st.slider("Anspardauer rollierend (Jahre)", 15, 35, 25, 1)
-        roll_entn_j = st.slider("Entnahmedauer rollierend (Jahre)", 10, 25, 15, 1)
+        roll_anspar_j = st.slider("Anspardauer rollierend (Jahre)", 10, 40, 25, 1)
+        roll_entn_j = st.slider("Entnahmedauer rollierend (Jahre)", 5, 30, 15, 1)
         roll_step_m = st.selectbox("Schrittweite der Startmonate (Monate)", [1, 3, 6], index=0)
         st.markdown("---")
         st.markdown("**Methode B: Historischer Block-Bootstrap**")
-        boot_start_alter = st.slider("Startalter bei Sparbeginn (Jahre)", 18, 45, 25, 1)
-        boot_renten_alter = st.selectbox("Renteneintrittsalter (Jahre)", [62, 65, 67, 70], index=1)
-        boot_end_alter = st.slider("Endalter für Langlebigkeitstest (Jahre)", 85, 105, 100, 1)
-        boot_n_pfade = st.slider("Anzahl der Bootstrap-Pfade", 50, 350, 125, 25)
+        boot_renten_alter = st.selectbox("Renteneintrittsalter (Jahre)", [60, 62, 65, 67, 70, 72, 75], index=2)
+        boot_start_alter = st.slider(
+            "Startalter bei Sparbeginn (Jahre)",
+            0, max(5, int(boot_renten_alter) - 5), min(25, int(boot_renten_alter) - 5), 1,
+            help="Ab Alter 0 (z. B. Kinderdepot) bis zu 65–75 Ansparjahre möglich.",
+        )
+        st.caption(f"Resultierende Anspardauer Methode B: {int(boot_renten_alter) - int(boot_start_alter)} Jahre")
+        boot_end_alter = st.slider("Endalter für Langlebigkeitstest (Jahre)", max(75, int(boot_renten_alter) + 5), 110, 100, 1)
+        boot_n_pfade = st.slider("Anzahl der Bootstrap-Pfade", 50, 500, 150, 25)
         boot_block_m = st.slider("Blocklänge (Monate)", 12, 60, 36, 6)
         boot_drift_daempfung_pct = st.slider(
             "Konservative Rendite-Dämpfung (Prozentpunkte p.a.)", 0.0, 3.5, 1.5, 0.25,
-            help="Reduziert den außergewöhnlich hohen historischen Rückenwind (1972–2023) für realistischere Zukunftspfade.",
+            help="Reduziert den historischen Rückenwind (1972–2023) für realistischere Zukunftspfade.",
         )
         boot_mean_reversion = st.checkbox(
             "Bewertungskorridor (Mean-Reversion) aktivieren", value=True,
@@ -2905,13 +3135,13 @@ def main() -> None:
         boot_seed = st.number_input("Zufalls-Seed für Reproduzierbarkeit", value=42, step=1)
 
     with st.sidebar.expander("2. Sparrate, Wunschrente und Basis-Makro", expanded=True):
-        start_budget_real = st.slider("Monatliche Sparrate heute (real, Euro)", 100, 2000, 350, 25)
-        ziel_entnahme_real = st.slider("Ziel-Netto-Rente heute (real, Euro)", 500, 6000, 2000, 100)
-        inflation_pct = st.slider("Ziel-Inflation pro Jahr (Prozent)", 0.0, 4.5, 2.0, 0.1)
-        dyn_spar_pct = st.slider("Dynamik der Sparrate pro Jahr (Prozent)", 0.0, 4.5, 2.0, 0.1)
-        dyn_entn_pct = st.slider("Dynamik der Entnahme pro Jahr (Prozent)", 0.0, 4.5, 2.0, 0.1)
-        dyn_foerd_pct = st.slider("Dynamik der Fördergrenze pro Jahr (Prozent)", 0.0, 3.0, 0.0, 0.1)
-        basiszins_pct = st.slider("Ziel-Basiszins Vorabpauschale (Prozent)", 0.0, 4.5, 2.5, 0.1)
+        start_budget_real = st.slider("Monatliche Sparrate heute (real, Euro)", 50, 5000, 350, 25)
+        ziel_entnahme_real = st.slider("Ziel-Netto-Rente heute (real, Euro)", 300, 10000, 2000, 100)
+        inflation_pct = st.slider("Ziel-Inflation pro Jahr (Prozent)", 0.0, 5.0, 2.0, 0.1)
+        dyn_spar_pct = st.slider("Dynamik der Sparrate pro Jahr (Prozent)", 0.0, 5.0, 2.0, 0.1)
+        dyn_entn_pct = st.slider("Dynamik der Entnahme pro Jahr (Prozent)", 0.0, 5.0, 2.0, 0.1)
+        dyn_foerd_pct = st.slider("Dynamik der Fördergrenze pro Jahr (Prozent)", 0.0, 3.5, 0.0, 0.1)
+        basiszins_pct = st.slider("Ziel-Basiszins Vorabpauschale (Prozent)", 0.0, 5.0, 2.5, 0.1)
 
     with st.sidebar.expander("3. Portfolio-Gewichtung und Umschichtung (Methoden A und B)", expanded=False):
         aktien_einzahl_pct = st.slider("Aktienquote MSCI World in der Einzahlphase (Prozent)", 0, 100, 100, 5)
@@ -2920,69 +3150,60 @@ def main() -> None:
         st.caption(f"Tagesgeld-Anteil Auszahlphase: {100 - aktien_auszahl_pct} Prozent")
         tagesgeld_zins_pct = st.slider("Ziel-Verzinsung Tagesgeld pro Jahr (Prozent)", 0.0, 6.0, 2.5, 0.25)
         st.markdown("---")
-        umsch_jahre_vor = st.slider("Beginn der Umschichtung vor Rentenbeginn (Jahre)", 0, 15, 5, 1)
+        umsch_jahre_vor = st.slider("Beginn der Umschichtung vor Rentenbeginn (Jahre)", 0, 25, 5, 1)
         umsch_schritte = st.slider("Anzahl der Umschichtungsschritte", 1, 60, 5, 1)
         cf_rebalancing_etf = st.checkbox("Cashflow-Rebalancing im freien ETF-Depot", value=True)
         vers_ablaufmanagement = st.checkbox("Ablaufmanagement in Schicht-3-Policen nutzen", value=True)
 
     with st.sidebar.expander("4. Realistische Makro-Zyklen und Steuerdynamik (abwählbar)", expanded=False):
         st.caption("Alle realistischen Erweiterungen können hier einzeln aktiviert oder wieder abgewählt werden.")
-        dyn_makro_aktiv = st.checkbox(
-            "Dynamische Zins-, Inflations- und Dividendenzyklen", value=True,
-            help="Inflation, Tagesgeldzins, Vorabpauschalen-Basiszins und Dividenden schwanken realistisch um die Zielwerte statt starr konstant zu bleiben.",
-        )
+        dyn_makro_aktiv = st.checkbox("Dynamische Zins-, Inflations- und Dividendenzyklen", value=True)
         st.markdown("---")
-        prog_est_aktiv = st.checkbox(
-            "Progressiver Einkommensteuertarif im Alter (§ 32a EStG)", value=True,
-            help="Berücksichtigt Grundfreibetrag (12.348 Euro real) und ansteigende Progression statt eines pauschalen 42-Prozent-Satzes.",
-        )
+        prog_est_aktiv = st.checkbox("Progressiver Einkommensteuertarif im Alter (§ 32a EStG)", value=True)
         sonst_einkommen_real = st.slider(
-            "Sonstiges steuerpflichtiges Alterseinkommen (Euro/Jahr, real)", 0, 80000, 18000, 1000,
-            help="Zum Beispiel steuerpflichtiger Teil der gesetzlichen Rente. Nur aktiv bei eingeschaltetem Progressiv-Tarif.",
+            "Sonstiges steuerpflichtiges Alterseinkommen (Euro/Jahr, real)", 0, 100000, 18000, 1000,
             disabled=not prog_est_aktiv,
         )
         st.markdown("---")
-        reform_aktiv = st.checkbox(
-            "Künftige Steuerreform simulieren (Stresstest)", value=False,
-            help="Prüft die Robustheit gegen künftige Steuererhöhungen auf Kapitalerträge und Renten.",
-        )
-        reform_ab_jahr = st.slider("Steuerreform greift ab Simulationsjahr", 5, 40, 15, 1, disabled=not reform_aktiv)
-        reform_abg_pct = st.slider("Neue Abgeltungssteuer ab Reformjahr (Prozent)", 25.0, 38.0, 30.0, 0.5, disabled=not reform_aktiv)
-        reform_est_zuschlag_pct = st.slider("Einkommensteuer-Zuschlag ab Reformjahr (Prozentpunkte)", 0.0, 6.0, 2.0, 0.5, disabled=not reform_aktiv)
+        reform_aktiv = st.checkbox("Künftige Steuerreform simulieren (Stresstest)", value=False)
+        reform_ab_jahr = st.slider("Steuerreform greift ab Simulationsjahr", 1, 60, 15, 1, disabled=not reform_aktiv)
+        reform_abg_pct = st.slider("Neue Abgeltungssteuer ab Reformjahr (Prozent)", 25.0, 40.0, 30.0, 0.5, disabled=not reform_aktiv)
+        reform_est_zuschlag_pct = st.slider("Einkommensteuer-Zuschlag ab Reformjahr (Prozentpunkte)", 0.0, 8.0, 2.0, 0.5, disabled=not reform_aktiv)
 
     with st.sidebar.expander("5. Steuern (Basisparameter)", expanded=False):
         st_anspar_pct = st.slider("Grenzsteuersatz in der Ansparphase (Prozent)", 14, 45, 42, 1)
         st_alter_pct = st.slider("Pauschaler Steuersatz im Alter (falls Progressiv-Tarif aus, Prozent)", 14, 45, 42, 1)
         soli_auf_est = st.checkbox("Solidaritätszuschlag (5,5 Prozent) auf Einkommensteuer", value=False)
         kist_satz = st.selectbox("Kirchensteuersatz", [0.0, 0.08, 0.09], format_func=lambda x: f"{x * 100:.0f} Prozent")
-        abg_pct = st.slider("Abgeltungssteuer einschließlich Solidaritätszuschlag (Prozent)", 20.0, 30.0, 26.375, 0.125)
+        abg_pct = st.slider("Abgeltungssteuer einschließlich Solidaritätszuschlag (Prozent)", 20.0, 32.0, 26.375, 0.125)
         tfs_etf_pct = st.slider("Teilfreistellung für Aktien-ETF (Prozent)", 0, 50, 30, 5)
         tfs_s3_pct = st.slider("Teilfreistellung für Schicht 3 (Prozent)", 0, 30, 15, 5)
-        pauschbetrag = st.slider("Jährlicher Sparer-Pauschbetrag (Euro)", 0, 2000, 1000, 100)
+        pauschbetrag = st.slider("Jährlicher Sparer-Pauschbetrag (Euro)", 0, 3000, 1000, 100)
         erstattung_mon = st.selectbox("Monat der Steuererstattung im Folgejahr", list(range(1, 13)), index=6)
 
     with st.sidebar.expander("6. Produktkosten und Rentenfaktoren", expanded=False):
-        ter_pct = st.slider("Jährliche Fondskosten ETF (Prozent)", 0.0, 0.8, 0.20, 0.05)
-        av_geb_pct = st.slider("Jährliche Depotgebühr Altersvorsorgedepot (Prozent)", 0.0, 1.0, 0.30, 0.05)
-        etf_geb_pct = st.slider("Jährliche Depotgebühr freies ETF-Depot (Prozent)", 0.0, 0.5, 0.00, 0.05)
-        etf_ord_pct = st.slider("Ordergebühr im freien ETF-Depot (Prozent)", 0.0, 1.5, 0.00, 0.10)
-        s3_n_gamma_pct = st.slider("Nettopolice laufende Guthabenkosten (Prozent)", 0.0, 0.8, 0.20, 0.05)
-        s3_n_stueck = st.slider("Nettopolice jährliche Stückkosten (Euro)", 0, 120, 36, 6)
-        s3_n_rf = st.slider("Nettopolice Rentenfaktor je 10.000 Euro", 18.0, 35.0, 26.5, 0.5)
-        s3_b_alpha_pct = st.slider("HARF22 Abschlusskosten (Prozent)", 0.0, 5.0, 2.5, 0.25)
+        ter_pct = st.slider("Jährliche Fondskosten ETF (Prozent)", 0.0, 1.0, 0.20, 0.05)
+        av_geb_pct = st.slider("Jährliche Depotgebühr Altersvorsorgedepot (Prozent)", 0.0, 1.2, 0.30, 0.05)
+        etf_geb_pct = st.slider("Jährliche Depotgebühr freies ETF-Depot (Prozent)", 0.0, 0.8, 0.00, 0.05)
+        etf_ord_pct = st.slider("Ordergebühr im freien ETF-Depot (Prozent)", 0.0, 2.0, 0.00, 0.10)
+        s3_n_gamma_pct = st.slider("Nettopolice laufende Guthabenkosten (Prozent)", 0.0, 1.0, 0.20, 0.05)
+        s3_n_stueck = st.slider("Nettopolice jährliche Stückkosten (Euro)", 0, 150, 36, 6)
+        s3_n_rf = st.slider("Nettopolice Rentenfaktor je 10.000 Euro", 15.0, 38.0, 26.5, 0.5)
+        s3_b_alpha_pct = st.slider("HARF22 Abschlusskosten (Prozent)", 0.0, 6.0, 2.5, 0.25)
         s3_b_alpha_m = st.slider("HARF22 Verteilung der Abschlusskosten (Monate)", 12, 84, 60, 12)
-        s3_b_beta_pct = st.slider("HARF22 laufende Beitragskosten (Prozent)", 0.0, 12.0, 5.0, 0.5)
-        s3_b_gamma_pct = st.slider("HARF22 laufende Guthabenkosten (Prozent)", 0.0, 0.8, 0.20, 0.05)
-        s3_b_stueck = st.slider("HARF22 jährliche Stückkosten (Euro)", 0, 120, 36, 6)
-        s3_b_rf = st.slider("HARF22 Rentenfaktor je 10.000 Euro", 18.0, 35.0, 23.0, 0.5)
-        av_rf = st.slider("Altersvorsorgedepot Rentenfaktor je 10.000 Euro", 18.0, 35.0, 25.0, 0.5)
+        s3_b_beta_pct = st.slider("HARF22 laufende Beitragskosten (Prozent)", 0.0, 14.0, 5.0, 0.5)
+        s3_b_gamma_pct = st.slider("HARF22 laufende Guthabenkosten (Prozent)", 0.0, 1.2, 0.20, 0.05)
+        s3_b_stueck = st.slider("HARF22 jährliche Stückkosten (Euro)", 0, 150, 36, 6)
+        s3_b_rf = st.slider("HARF22 Rentenfaktor je 10.000 Euro", 15.0, 38.0, 23.0, 0.5)
+        av_rf = st.slider("Altersvorsorgedepot Rentenfaktor je 10.000 Euro", 15.0, 38.0, 25.0, 0.5)
 
-    with st.sidebar.expander("7. Datenquelle (Ursprungsdatei)", expanded=False):
-        excel_pfad = st.text_input("Dateipfad (Excel oder CSV)", value=str(DEFAULT_EXCEL))
+    with st.sidebar.expander("7. Datenquelle (Ursprungsdatei oder Upload)", expanded=False):
+        upload_file = st.file_uploader("Eigene Kursdatei hochladen (optional)", type=["xlsx", "xls", "csv"])
+        excel_pfad = st.text_input("Dateipfad im Projektordner", value=str(DEFAULT_EXCEL))
         sheet_name = st.text_input("Tabellenblatt", value="Tabelle1")
         skalierung = st.number_input("Skalierungsfaktor der Rohdaten", value=1_000_000.0, format="%.1f")
         bereinige_spikes = st.checkbox("Eintages-Datenfehler (03.04.2001) glätten", value=True)
-        dividenden_pct = st.slider("Basis-Dividendenrendite MSCI World (Prozent)", 0.0, 3.5, 2.0, 0.1)
+        dividenden_pct = st.slider("Basis-Dividendenrendite MSCI World (Prozent)", 0.0, 4.0, 2.0, 0.1)
 
     makro = MakroParameter(
         inflation_pa=inflation_pct / 100.0,
@@ -3041,8 +3262,8 @@ def main() -> None:
     )
 
     @st.cache_data(show_spinner="Lade historische Kursdaten...")
-    def _c_load(pf: str, sh: str, sk: float, div: float, sp: bool):
-        return lade_historische_kurse(pf, sh, sk, div, sp)
+    def _c_load_path(pf: str, sh: str, sk: float, div: float, sp: bool):
+        return lade_historische_kurse(pf, pf, sh, sk, div, sp)
 
     @st.cache_data(show_spinner="Berechne deterministischen Vergleich, Tornado und Sensitivitätsmatrix...")
     def _c_det(r_pa: float, aj: int, ej: int, sb: float, ze: float, ra: int, m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten):
@@ -3059,16 +3280,26 @@ def main() -> None:
         return berechne_bootstrap_analyse(km, sa, ra, ea, npf, bm, sb, ze, m, st_p, k_p, allo, kal, sd)
 
     try:
-        kurse_m, glitches, meta = _c_load(excel_pfad, sheet_name, skalierung, makro.dividendenrendite_pa, bereinige_spikes)
+        if upload_file is not None:
+            kurse_m, glitches, meta = lade_historische_kurse(
+                upload_file, upload_file.name, sheet_name, skalierung, makro.dividendenrendite_pa, bereinige_spikes
+            )
+            quellen_name = upload_file.name
+        else:
+            kurse_m, glitches, meta = _c_load_path(
+                excel_pfad, sheet_name, skalierung, makro.dividendenrendite_pa, bereinige_spikes
+            )
+            quellen_name = Path(excel_pfad).name
     except Exception as exc:
-        st.error(f"Fehler beim Laden der Datei: {exc}")
+        st.error(f"Fehler beim Laden der Kursdatei: {exc}")
+        st.info("Tipp: Lege die Excel-/CSV-Datei neben app.py ab oder lade sie links unter Punkt 7 hoch.")
         st.stop()
 
-    # --- KOPFBEREICH MIT AKTIVEN REALISMUS-BADGES ---
+    # --- KOPFBEREICH ---
     st.title("Altersvorsorge-Analyse-Suite")
     c_head1, c_head2 = st.columns([2.4, 1.2])
     c_head1.caption(
-        f"Historische Datenbasis (Methoden A und B): {Path(excel_pfad).name} ({meta['min_datum']} bis {meta['max_datum']}, "
+        f"Historische Datenbasis (Methoden A und B): {quellen_name} ({meta['min_datum']} bis {meta['max_datum']}, "
         f"Jahresrendite Kursindex: {meta['cagr_kurs_pct']:.2f} Prozent, mit Basis-Dividenden: {meta['cagr_pct']:.2f} Prozent)"
     )
     darstellung = c_head2.radio(
@@ -3081,16 +3312,13 @@ def main() -> None:
     hat_umsch = abs(allokation.aktienquote_einzahl - allokation.aktienquote_auszahl) > 1e-6
     plan_txt = beschreibe_umschichtungsplan(allokation)
 
-    # Status-Leiste für die abwählbaren Realismus-Module
     badges = [
         ("Makro-Zyklen: Dynamisch" if dyn_makro_aktiv else "Makro-Zyklen: Konstant", dyn_makro_aktiv),
         (f"ESt im Alter: Progressiv (§ 32a über {sonst_einkommen_real:,.0f} Euro)".replace(",", ".") if prog_est_aktiv else f"ESt im Alter: Flach ({st_alter_pct} %)", prog_est_aktiv),
         (f"Steuerreform-Stresstest: Aktiv ab Jahr {reform_ab_jahr}" if reform_aktiv else "Steuerreform-Stresstest: Aus", reform_aktiv),
         (f"Bootstrap: -{boot_drift_daempfung_pct:.2f} % Dämpfung" + (" + Mean-Reversion" if boot_mean_reversion else ""), boot_drift_daempfung_pct > 0 or boot_mean_reversion),
     ]
-    badge_html = "".join(
-        f'<span class="status-badge {"active" if act else ""}">{txt}</span>' for txt, act in badges
-    )
+    badge_html = "".join(f'<span class="status-badge {"active" if act else ""}">{txt}</span>' for txt, act in badges)
     st.markdown(f'<div class="badge-row">{badge_html}</div>', unsafe_allow_html=True)
 
     # --- HAUPTREITER ---
@@ -3127,17 +3355,17 @@ def main() -> None:
     )
 
     # =========================================================================
-    # REITER 1: DETERMINISTISCHER VERGLEICH, ZERLEGUNG, HEATMAP & TORNADO
+    # REITER 1: DETERMINISTISCHER VERGLEICH, ZERLEGUNG, TORNADO & HEATMAP
     # =========================================================================
     with tab_det:
         infl_start = (1.0 + makro.inflation_pa) ** det_anspar_j
         infl_ende = (1.0 + makro.inflation_pa) ** (det_anspar_j + det_entn_j)
         st.markdown(
-            f'<div class="info-panel"><b>Deterministisches Referenzmodell mit fester Verzinsung ({det_rendite_pct:.2f} Prozent p.a.):</b> '
+            f'<div class="info-panel"><b>Deterministisches Referenzmodell mit fester Verzinsung ({det_rendite_pct:.2f} Prozent p.a., {det_anspar_j} J. Anspar + {det_entn_j} J. Entnahme):</b> '
             f'Die Ziel-Rente von <b>{ziel_entnahme_real:,.0f} Euro pro Monat (real)</b> entspricht bei im Mittel '
             f'{inflation_pct:.1f} Prozent Inflation nominal rund <b>{ziel_entnahme_real * infl_start:,.0f} Euro</b> zu '
             f'Rentenbeginn und <b>{ziel_entnahme_real * infl_ende:,.0f} Euro</b> am Ende. '
-            f'Alle Werte unten werden einheitlich in <b>{darstellung}</b> ausgewiesen.</div>'.replace(",", "."),
+            f'Alle Werte werden einheitlich in <b>{darstellung}</b> ausgewiesen.</div>'.replace(",", "."),
             unsafe_allow_html=True,
         )
 
@@ -3149,29 +3377,29 @@ def main() -> None:
         for idx_k, s in enumerate(order_det):
             val = det_res[s][g_key]
             diff = val - best_val
-            sub = "Platz 1 im aktuellen Szenario" if idx_k == 0 else f"Platz {idx_k + 1} ({diff:,.0f} Euro gegenüber Platz 1)".replace(",", ".")
-            kpi_cards.append((f"{s} (Gesamtvermögen {unit_short})", _fmt_eur(val), sub, idx_k == 0))
+            sub = "Platz 1 (Auszahlungen + Restkapital)" if idx_k == 0 else f"Platz {idx_k + 1} ({diff:,.0f} Euro gegenüber Platz 1)".replace(",", ".")
+            kpi_cards.append((f"{s} (Gesamtnutzen nach Steuern, {unit_short})", _fmt_eur(val), sub, idx_k == 0))
         _render_kpi_grid(kpi_cards)
 
         st.header("1. Kapitalstock-Verlauf bei fester Verzinsung")
         st.plotly_chart(
             plot_deterministischer_verlauf_plotly(det_res, det_jahre_x, det_anspar_j, det_rendite_pct / 100.0, is_real),
-            use_container_width=True, config=PLOTLY_CONFIG, theme=None
+            use_container_width=True, config=PLOTLY_CONFIG, theme=None,
         )
 
-        st.header(f"2. Zerlegung von Gesamtvermögen, Steuern und Produktkosten ({darstellung})")
+        st.header(f"2. Zerlegung von Gesamtauszahlungen, Endvermögen, Steuern und Kosten ({darstellung})")
         st.markdown(
             _step_html(
                 "Warum schneiden die Modelle unterschiedlich ab?",
-                "Links siehst du, wie sich dein gesamtes Netto-Ergebnis aus entnommenen Renten und dem Restkapital "
-                "zusammensetzt. Rechts wird unmittelbar sichtbar, welche Steuern und direkten Produktkosten "
-                "(Abschluss-, Beitrags-, Stückkosten, Vorabpauschale und Auszahlungssteuern) je Produkt anfallen.",
+                "Links siehst du den <b>Gesamtnutzen nach Steuern</b> aufgeteilt in kumulierte Netto-Auszahlungen und "
+                "verbleibendes Netto-Restkapital. Rechts siehst du alle Steuern und direkten Produktkosten "
+                "(Abschluss-, Beitrags-, Stückkosten, Vorabpauschale und Auszahlungssteuern) je Produkt.",
             ),
             unsafe_allow_html=True,
         )
         st.plotly_chart(
             plot_vermoegens_und_abzugszerlegung_plotly(det_res, is_real),
-            use_container_width=True, config=PLOTLY_CONFIG,
+            use_container_width=True, config=PLOTLY_CONFIG, theme=None,
         )
 
         st.header(f"3. Ergebnis-Tabelle ({darstellung})")
@@ -3186,8 +3414,8 @@ def main() -> None:
                 f"Laufende Steuern auf Vorabpauschale und Zinsen (Euro, {unit_short})": round(r["vap_steuer_real"] if is_real else r["vap_steuer_nom"]),
                 f"Steuer in der Auszahlphase (Euro, {unit_short})": round(r["entn_steuer_real"] if is_real else r["entn_steuer_nom"]),
                 f"Kumulierte Netto-Auszahlungen (Euro, {unit_short})": round(r["kum_entn_real"] if is_real else r["kum_entn_nom"]),
-                f"Restkapital am Ende nach Steuern (Euro, {unit_short})": round(r["rest_netto_real"] if is_real else r["rest_netto_nom"]),
-                f"Gesamtvermögen nach Steuern (Euro, {unit_short})": round(r[g_key]),
+                f"Netto-Endvermögen am Laufzeitende (Euro, {unit_short})": round(r["rest_netto_real"] if is_real else r["rest_netto_nom"]),
+                f"Gesamtauszahlungen plus Endvermögen nach Steuern (Euro, {unit_short})": round(r[g_key]),
                 f"Start-Leibrente pro Monat nach Steuern (Euro, {unit_short})": round(lr_val) if lr_val is not None else None,
                 "Status in der Auszahlphase": "Stabil über gesamte Dauer" if r["erschoepft_monat"] is None else f"Erschöpft nach {r['erschoepft_monat'] / 12:.1f} Jahren",
             })
@@ -3196,21 +3424,22 @@ def main() -> None:
         st.header(f"4. Einfluss-Analyse nach Variablen (Tornado-Diagramm, {darstellung})")
         st.markdown(
             _step_html(
-                "Welche Stellschraube hat den größten Einfluss?",
-                "Jede der sechs wichtigsten Variablen wird einzeln nach unten (blau) und nach oben (petrol) variiert, "
-                "während alle übrigen Parameter unverändert bleiben. Je breiter der Balken, desto stärker bestimmt "
-                "diese Variable dein Ergebnis.",
+                "So liest du das Tornado-Diagramm (inklusive Intervallgrenzen)",
+                "Jede der sechs wichtigsten Stellschrauben wird einzeln auf ihre <b>untere Intervallgrenze (blau)</b> "
+                "und ihre <b>obere Intervallgrenze (petrol)</b> gesetzt, während alle anderen Parameter auf deinem "
+                "aktuellen Basiswert bleiben. Sowohl auf der linken Achse als auch direkt an den Balkenenden steht "
+                "das genaue Test-Intervall sowie die daraus resultierende Veränderung in Euro.",
             ),
             unsafe_allow_html=True,
         )
         tornado_ziel = st.radio(
             "Zielgröße der Einfluss-Analyse",
-            ["Vorteil Hybrid gegenüber freiem ETF-Depot", "Absolutes Gesamtvermögen (Hybrid-Modell)"],
+            ["Vorteil Hybrid gegenüber freiem ETF-Depot", "Gesamtauszahlungen plus Endvermögen (Hybrid-Modell)"],
             horizontal=True,
         )
         st.plotly_chart(
             plot_tornado_einfluss_plotly(df_tornado, tornado_ziel, is_real),
-            use_container_width=True, config=PLOTLY_CONFIG, theme=None
+            use_container_width=True, config=PLOTLY_CONFIG, theme=None,
         )
 
         st.header(f"5. Zweidimensionale Sensitivitätsmatrix ({darstellung})")
@@ -3225,7 +3454,7 @@ def main() -> None:
         )
         st.plotly_chart(
             plot_heatmap_duo_plotly(df_hyb_r if is_real else df_hyb_n, df_av_r if is_real else df_av_n, df_gew_hm, unit_short),
-            use_container_width=True, config=PLOTLY_CONFIG, theme=None
+            use_container_width=True, config=PLOTLY_CONFIG, theme=None,
         )
         with st.expander("Gewinner-Matrix je Parameter-Kombination anzeigen"):
             st.dataframe(df_gew_hm, use_container_width=True)
@@ -3257,9 +3486,9 @@ def main() -> None:
             st.plotly_chart(
                 plot_strategie_verteilung_vergleich_plotly(
                     roll_data["summary_real"] if is_real else roll_data["summary_nom"],
-                    "Methode A (Rollierende Startmonate)", unit_short, theme=None
+                    "Methode A (Rollierende Startmonate)", unit_short,
                 ),
-                use_container_width=True, config=PLOTLY_CONFIG,
+                use_container_width=True, config=PLOTLY_CONFIG, theme=None,
             )
 
             st.header("2. Simulierte Zeitreihen im Detail (Fan-Chart)")
@@ -3279,9 +3508,9 @@ def main() -> None:
                     umschichtung_jahre=int(umsch_jahre_vor), hat_umschichtung=hat_umsch_strat,
                     strategie=strat_roll, methode_label="Methode A (Rollierende Startmonate)",
                     wert_typ=unit_short, x_label="Simulationsjahr (0 = Beginn der Einzahlphase)",
-                    y_skala=yskala_roll, theme=None
+                    y_skala=yskala_roll,
                 ),
-                use_container_width=True, config=PLOTLY_CONFIG,
+                use_container_width=True, config=PLOTLY_CONFIG, theme=None,
             )
 
             st.header("3. Pleitewahrscheinlichkeit in der Auszahlphase (Methode A)")
@@ -3290,29 +3519,25 @@ def main() -> None:
                     roll_data["pleite_kurve"],
                     x_label="Jahre seit Rentenbeginn",
                     titel_haupt="Pleitewahrscheinlichkeit in der Auszahlphase (Methode A)",
-                    titel_unter=f"Anteil erschöpfter historischer Fenster bei {ziel_entnahme_real:,.0f} Euro realer Monatsrente".replace(",", "."), 
-                    theme=None
+                    titel_unter=f"Anteil erschöpfter historischer Fenster bei {ziel_entnahme_real:,.0f} Euro realer Monatsrente".replace(",", "."),
                 ),
-                use_container_width=True, config=PLOTLY_CONFIG,
+                use_container_width=True, config=PLOTLY_CONFIG, theme=None,
             )
 
             st.header(f"4. Statistische Kennzahlen über alle historischen Fenster ({darstellung})")
             st.dataframe(roll_data["summary_real"] if is_real else roll_data["summary_nom"], use_container_width=True, hide_index=True)
 
     # =========================================================================
-    # REITER 3: METHODE B – BLOCK-BOOTSTRAP (KALIBRIERT GEGEN AUSREISSER)
+    # REITER 3: METHODE B – BLOCK-BOOTSTRAP
     # =========================================================================
     with tab_boot:
         st.markdown(
             _step_html(
-                f"Methode B: Kalibrierter Block-Bootstrap von Alter {boot_start_alter} bis Alter {boot_end_alter}",
+                f"Methode B: Kalibrierter Block-Bootstrap von Alter {boot_start_alter} bis Alter {boot_end_alter} ({int(boot_renten_alter) - int(boot_start_alter)} J. Anspar + {int(boot_end_alter) - int(boot_renten_alter)} J. Entnahme)",
                 f"<b>Aktiver Umschichtungsplan:</b> {plan_txt}<br>"
                 f"<b>Bootstrap-Kalibrierung (links unter Punkt 1 anpassbar):</b> {boot_n_pfade} Pfade aus "
                 f"<b>{boot_block_m}-Monats-Blöcken</b> | Rendite-Dämpfung: <b>-{boot_drift_daempfung_pct:.2f} Prozentpunkte p.a.</b> | "
-                f"Bewertungskorridor (Mean-Reversion): <b>{'Aktiv' if boot_mean_reversion else 'Deaktiviert'}</b>.<br>"
-                f"<b>Warum diese Kalibrierung?</b> Ein ungedämpfter Bootstrap über 75 Jahre verkettet zufällig reine "
-                f"Bullenmarkt-Blöcke zu unrealistischen zweistelligen Millionenbeträgen. Drift-Dämpfung und "
-                f"Bewertungskorridor begrenzen Extrem-Ausreißer, ohne reale Crash-Risiken zu verharmlosen.".replace(".", ","),
+                f"Bewertungskorridor (Mean-Reversion): <b>{'Aktiv' if boot_mean_reversion else 'Deaktiviert'}</b>.".replace(".", ","),
             ),
             unsafe_allow_html=True,
         )
@@ -3321,9 +3546,9 @@ def main() -> None:
         st.plotly_chart(
             plot_strategie_verteilung_vergleich_plotly(
                 boot_data["summary_real"] if is_real else boot_data["summary_nom"],
-                "Methode B (Kalibrierter Block-Bootstrap)", unit_short, theme=None
+                "Methode B (Kalibrierter Block-Bootstrap)", unit_short,
             ),
-            use_container_width=True, config=PLOTLY_CONFIG,
+            use_container_width=True, config=PLOTLY_CONFIG, theme=None,
         )
 
         st.header("2. Simulierte Zeitreihen im Detail (Fan-Chart)")
@@ -3343,9 +3568,9 @@ def main() -> None:
                 umschichtung_jahre=int(umsch_jahre_vor), hat_umschichtung=hat_umsch_boot,
                 strategie=strat_boot, methode_label="Methode B (Block-Bootstrap)",
                 wert_typ=unit_short, x_label="Lebensalter (Jahre)",
-                y_skala=yskala_boot, theme=None
+                y_skala=yskala_boot,
             ),
-            use_container_width=True, config=PLOTLY_CONFIG,
+            use_container_width=True, config=PLOTLY_CONFIG, theme=None,
         )
 
         st.header("3. Pleitewahrscheinlichkeit nach Lebensalter (Methode B)")
@@ -3355,32 +3580,31 @@ def main() -> None:
                 x_label="Lebensalter (Jahre)",
                 titel_haupt="Pleitewahrscheinlichkeit nach Lebensalter (Methode B)",
                 titel_unter=f"Auszahlplan bei {ziel_entnahme_real:,.0f} Euro realer Monatsrente ({boot_n_pfade} Block-Bootstrap-Pfade)".replace(",", "."),
-                theme=None
             ),
-            use_container_width=True, config=PLOTLY_CONFIG,
+            use_container_width=True, config=PLOTLY_CONFIG, theme=None,
         )
 
         st.header(f"4. Statistische Kennzahlen über alle Bootstrap-Pfade ({darstellung})")
         st.dataframe(boot_data["summary_real"] if is_real else boot_data["summary_nom"], use_container_width=True, hide_index=True)
 
     # =========================================================================
-    # REITER 4: SPARRATEN- UND RENTENRECHNER
+    # REITER 4: SPARRATEN- UND RENTENRECHNER (BIS 65 ANSPARJAHRE & 0 % PLEITE)
     # =========================================================================
     with tab_calc:
         st.markdown(
             _step_html(
                 "Vorwärts- und Rückwärtsrechnung getrennt für Methode A und Methode B",
                 f"<b>Aktiver Gleitpfad:</b> {plan_txt}<br>"
-                f"Anspardauer und Entnahmedauer sind hier direkt für beide Methoden einstellbar. "
-                f"Alle gewählten Makro-, Steuer- und Bootstrap-Optionen fließen konsistent in die Optimierung ein.",
+                f"Anspardauer (bis 65 Jahre in Methode B), Entnahmedauer (bis 50 Jahre) und maximale "
+                f"Pleitewahrscheinlichkeit (ab 0 Prozent in 1-Prozent-Schritten über bis zu 100 Pfade) sind frei einstellbar.",
             ),
             unsafe_allow_html=True,
         )
 
         c_top1, c_top2, c_top3 = st.columns(3)
-        calc_aktuelle_sparrate = c_top1.slider("Aktuelle monatliche Sparrate heute (real, Euro)", 100, 2500, int(start_budget_real), 25, key="calc_spar")
-        calc_wunsch_rente = c_top2.slider("Gewünschte monatliche Netto-Rente heute (real, Euro)", 500, 5000, int(ziel_entnahme_real), 100, key="calc_rente")
-        calc_max_pleite = c_top3.slider("Maximal akzeptable Pleitewahrscheinlichkeit (Prozent)", 5, 40, 10, 5, key="calc_pleite")
+        calc_aktuelle_sparrate = c_top1.slider("Aktuelle monatliche Sparrate heute (real, Euro)", 50, 5000, int(start_budget_real), 25, key="calc_spar")
+        calc_wunsch_rente = c_top2.slider("Gewünschte monatliche Netto-Rente heute (real, Euro)", 300, 10000, int(ziel_entnahme_real), 100, key="calc_rente")
+        calc_max_pleite = c_top3.slider("Maximal akzeptable Pleitewahrscheinlichkeit (Prozent)", 0, 40, 5, 1, key="calc_pleite")
 
         st.markdown("### Einstellbare Laufzeiten je Simulationsmethode")
         c_m1, c_m2 = st.columns(2)
@@ -3388,7 +3612,7 @@ def main() -> None:
         with c_m1:
             st.markdown("**Methode A: Rollierende historische Startmonate**")
             max_hist_jahre = int(meta["jahre_verfuegbar"])
-            calc_roll_anspar = st.slider("Anspardauer Methode A (Jahre)", 10, max(15, max_hist_jahre - 10), min(roll_anspar_j, max_hist_jahre - 15), 1, key="calc_roll_a")
+            calc_roll_anspar = st.slider("Anspardauer Methode A (Jahre)", 10, max(15, max_hist_jahre - 5), min(roll_anspar_j, max_hist_jahre - 15), 1, key="calc_roll_a")
             max_roll_entn = max(5, max_hist_jahre - calc_roll_anspar)
             calc_roll_entn = st.slider("Entnahmedauer Methode A (Jahre)", 5, max_roll_entn, min(roll_entn_j, max_roll_entn), 1, key="calc_roll_e")
             f_rs = (1.0 + makro.inflation_pa) ** calc_roll_anspar
@@ -3397,28 +3621,30 @@ def main() -> None:
                 f'<div class="info-panel">Gesamtdauer: <b>{calc_roll_anspar + calc_roll_entn} Jahre</b> '
                 f'(maximal verfügbar: {max_hist_jahre} Jahre).<br>'
                 f'Wunschrente real: <b>{calc_wunsch_rente:,.0f} Euro pro Monat</b> | '
-                f'Nominal zu Rentenbeginn (Ziel-Inflation): <b>{calc_wunsch_rente * f_rs:,.0f} Euro</b> | '
+                f'Nominal zu Rentenbeginn: <b>{calc_wunsch_rente * f_rs:,.0f} Euro</b> | '
                 f'Am Ende: <b>{calc_wunsch_rente * f_re:,.0f} Euro</b>.</div>'.replace(",", "."),
                 unsafe_allow_html=True,
             )
 
         with c_m2:
             st.markdown("**Methode B: Kalibrierter Block-Bootstrap**")
-            calc_boot_anspar = st.slider("Anspardauer Methode B (Jahre)", 10, 50, max(10, boot_renten_alter - boot_start_alter), 1, key="calc_boot_a")
-            calc_boot_entn = st.slider("Entnahmedauer Methode B (Jahre)", 10, 45, max(10, boot_end_alter - boot_renten_alter), 1, key="calc_boot_e")
+            default_b_anspar = min(65, max(5, int(boot_renten_alter) - int(boot_start_alter)))
+            default_b_entn = min(50, max(5, int(boot_end_alter) - int(boot_renten_alter)))
+            calc_boot_anspar = st.slider("Anspardauer Methode B (Jahre)", 5, 65, default_b_anspar, 1, key="calc_boot_a")
+            calc_boot_entn = st.slider("Entnahmedauer Methode B (Jahre)", 5, 50, default_b_entn, 1, key="calc_boot_e")
             f_bs = (1.0 + makro.inflation_pa) ** calc_boot_anspar
             f_be = (1.0 + makro.inflation_pa) ** (calc_boot_anspar + calc_boot_entn)
             st.markdown(
                 f'<div class="info-panel">Gesamtdauer: <b>{calc_boot_anspar + calc_boot_entn} Jahre</b> '
-                f'(entspricht zum Beispiel Alter 25 bis {25 + calc_boot_anspar + calc_boot_entn}).<br>'
+                f'(zum Beispiel {calc_boot_anspar} Jahre Einzahlung plus {calc_boot_entn} Jahre Rente).<br>'
                 f'Wunschrente real: <b>{calc_wunsch_rente:,.0f} Euro pro Monat</b> | '
-                f'Nominal zu Rentenbeginn (Ziel-Inflation): <b>{calc_wunsch_rente * f_bs:,.0f} Euro</b> | '
+                f'Nominal zu Rentenbeginn: <b>{calc_wunsch_rente * f_bs:,.0f} Euro</b> | '
                 f'Am Ende: <b>{calc_wunsch_rente * f_be:,.0f} Euro</b>.</div>'.replace(",", "."),
                 unsafe_allow_html=True,
             )
 
         if st.button("Sparraten- und Rentenrechnung für beide Methoden starten", type="primary"):
-            with st.spinner("Berechne sichere Monatsrenten und erforderliche Sparraten für beide Methoden..."):
+            with st.spinner("Berechne sichere Monatsrenten und erforderliche Sparraten (monotone Bisektion über bis zu 100 Pfade)..."):
                 try:
                     df_calc_roll = berechne_sparraten_und_renten_rechner(
                         "rollierend", STRATEGIEN_REIHENFOLGE, float(calc_aktuelle_sparrate), float(calc_wunsch_rente),
@@ -3478,27 +3704,53 @@ def main() -> None:
                 )
 
     # =========================================================================
-    # REITER 6: METHODIK, ABWÄHLBARE REALISMUS-MODULE & LIMITATIONEN
+    # REITER 6: METHODIK, ABWÄHLBARE REALISMUS-MODULE & LIMITATIONEN (HTML-UMBRUCH!)
     # =========================================================================
     with tab_docs:
         st.header("1. Abwählbare Realismus-Module (Punkt 4 der Seitenleiste)")
-        st.dataframe(pd.DataFrame([
-            ("Dynamische Zins-, Inflations- und Dividendenzyklen", "Aktiv" if dyn_makro_aktiv else "Abgewählt", "Inflation folgt einem AR(1)-Zyklus (0 bis 7,5 %) um deinen Zielwert; Tagesgeldzins und Vorabpauschalen-Basiszins reagieren zeitverzögert darauf; Dividenden schwanken leicht zyklisch."),
-            ("Progressiver Einkommensteuertarif (§ 32a EStG)", "Aktiv" if prog_est_aktiv else "Abgewählt", f"Berücksichtigt Grundfreibetrag (12.348 Euro real) und ansteigende Progression oberhalb deines sonstigen Alterseinkommens ({sonst_einkommen_real:,.0f} Euro real).".replace(",", ".")),
-            ("Steuerreform-Stresstest", f"Aktiv ab Jahr {reform_ab_jahr}" if reform_aktiv else "Abgewählt", f"Simuliert eine künftige Anhebung der Abgeltungssteuer auf {reform_abg_pct:.1f} % sowie +{reform_est_zuschlag_pct:.1f} Prozentpunkte auf die Einkommensteuer.".replace(".", ",")),
-            ("Kalibrierter Block-Bootstrap (Methode B)", f"-{boot_drift_daempfung_pct:.2f} % Drift" + (" + Mean-Reversion" if boot_mean_reversion else ""), "Dämpft den außergewöhnlichen historischen 1972–2023-Rückenwind und begrenzt unrealistische 16–100-Mio-Euro-Ausreißer."),
-        ], columns=["Modul", "Aktueller Status", "Wirkungsweise im Programmcode"]), use_container_width=True, hide_index=True)
+        render_doc_table(
+            ["Modul", "Aktueller Status", "Wirkungsweise im Programmcode"],
+            [
+                (
+                    "Dynamische Zins-, Inflations- und Dividendenzyklen",
+                    "Aktiv" if dyn_makro_aktiv else "Abgewählt",
+                    "Inflation folgt einem AR(1)-Zyklus (0 bis 7,5 %) um deinen Zielwert; Tagesgeldzins und Vorabpauschalen-Basiszins reagieren zeitverzögert darauf; Dividenden schwanken leicht zyklisch.",
+                ),
+                (
+                    "Progressiver Einkommensteuertarif (§ 32a EStG)",
+                    "Aktiv" if prog_est_aktiv else "Abgewählt",
+                    f"Berücksichtigt Grundfreibetrag (12.348 Euro real) und ansteigende Progression oberhalb deines sonstigen Alterseinkommens ({sonst_einkommen_real:,.0f} Euro real), gewichtet nach dem steuerpflichtigen Anteil des jeweiligen Produkts.".replace(",", "."),
+                ),
+                (
+                    "Steuerreform-Stresstest",
+                    f"Aktiv ab Jahr {reform_ab_jahr}" if reform_aktiv else "Abgewählt",
+                    f"Simuliert eine künftige Anhebung der Abgeltungssteuer auf {reform_abg_pct:.1f} % sowie +{reform_est_zuschlag_pct:.1f} Prozentpunkte auf die Einkommensteuer.".replace(".", ","),
+                ),
+                (
+                    "Kalibrierter Block-Bootstrap (Methode B)",
+                    f"-{boot_drift_daempfung_pct:.2f} % Drift" + (" + Mean-Reversion" if boot_mean_reversion else ""),
+                    "Dämpft den außergewöhnlichen historischen 1972–2023-Rückenwind und begrenzt unrealistische 16–100-Mio-Euro-Ausreißer, ohne Crash-Risiken abzuschwächen.",
+                ),
+            ],
+            col_widths=["28%", "18%", "54%"],
+        )
 
         st.header("2. Verbleibende Limitationen gegenüber der Realität")
-        st.dataframe(pd.DataFrame([
-            ("Währungsrisiko zwischen US-Dollar und Euro", "Die Ursprungsdatei notiert in US-Dollar; historische Wechselkursschwankungen zum Euro beziehungsweise zur D-Mark fehlen."),
-            ("Keine individuellen Sterbetafeln", "Die Auszahlphase läuft bis zum eingestellten Endalter ohne individuelle Sterbewahrscheinlichkeiten."),
-            ("Vereinfachte gesetzliche Rente", "Sonstiges Alterseinkommen dient nur zur korrekten Einordnung in den Einkommensteuertarif, wird aber nicht als separate Auszahlungsquelle im Kapitalstock geführt."),
-        ], columns=["Bereich", "Verbleibende Vereinfachung"]), use_container_width=True, hide_index=True)
+        render_doc_table(
+            ["Bereich", "Verbleibende Vereinfachung"],
+            [
+                ("Währungsrisiko zwischen US-Dollar und Euro", "Die Ursprungsdatei notiert in US-Dollar; historische Wechselkursschwankungen zum Euro beziehungsweise zur D-Mark fehlen."),
+                ("Keine individuellen Sterbetafeln", "Die Auszahlphase läuft bis zum eingestellten Endalter ohne individuelle Sterbewahrscheinlichkeiten."),
+                ("Vereinfachte gesetzliche Rente", "Sonstiges Alterseinkommen dient nur zur korrekten Einordnung in den Einkommensteuertarif (§ 32a EStG), wird aber nicht als separate Auszahlungsquelle im Kapitalstock geführt."),
+                ("Einzelnes ETF-Wertpapier ohne Teildepot-Trick", "Im freien ETF-Depot wird strikt First-In, First-Out auf einem einzigen Fonds gerechnet; reale steuerliche Optimierungen über mehrere ETFs sind nicht modelliert."),
+            ],
+            col_widths=["30%", "70%"],
+        )
 
         st.header("3. Legende und Begriffserklärungen")
         st.markdown(
             '<div class="legend-box">'
+            '<b>Gesamtnutzen nach Steuern (Gesamtauszahlungen plus Endvermögen):</b> Summe aller während der gesamten Rentenphase real beziehungsweise nominal erhaltenen Netto-Auszahlungen zuzüglich des am Laufzeitende nach latenten Steuern verbleibenden Restkapitals.<br>'
             '<b>ETF (Exchange Traded Fund):</b> Börsengehandelter Indexfonds zur Abbildung des globalen Aktienmarktes (MSCI World).<br>'
             '<b>FIFO (First-In, First-Out):</b> Gesetzliche Verkaufsreihenfolge in deutschen Wertpapierdepots – die zeitlich zuerst gekauften Anteile gelten als zuerst verkauft.<br>'
             '<b>Cashflow-Rebalancing:</b> Laufende monatliche Sparraten werden während der Umschichtung vorrangig ins Tagesgeld gelenkt, um unnötige steuerpflichtige Verkäufe zu vermeiden.<br>'
