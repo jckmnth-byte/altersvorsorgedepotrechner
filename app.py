@@ -17,7 +17,7 @@ import streamlit as st
 # =============================================================================
 
 BASE_DIR = Path(__file__).resolve().parent
-DEFAULT_EXCEL = BASE_DIR / "MSCI World - Kopie.xlsx"
+DEFAULT_EXCEL = BASE_DIR / "msci_world_timeseries.xlsx"
 
 ERTRAGSANTEIL_TABELLE: Dict[int, float] = {
     60: 0.22, 61: 0.22, 62: 0.21, 63: 0.20, 64: 0.19,
@@ -599,7 +599,7 @@ def baue_makro_zeitreihen(
 
 
 # =============================================================================
-# 3. DATENLADEN (URSPRUNGSEXCEL MSCI World - Kopie.xlsx)
+# 3. DATENLADEN (URSPRUNGSEXCEL msci_world_timeseries.xlsx)
 # =============================================================================
 
 def lade_historische_kurse(
