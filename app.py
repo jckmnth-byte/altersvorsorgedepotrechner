@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Deque, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -2172,43 +2172,82 @@ def _base_plotly_layout(
     height: int = 560,
     bottom_margin: int = 145,
     legend_y: float = -0.22,
-) -> Dict[str, object]:
+) -> Dict[str, Any]:
     title_html = (
         f"<b>{title_main}</b>"
-        f"<br><span style='font-size:12px;font-weight:normal;color:#475569'>{title_sub}</span>"
+        f"<br><span style='font-size:12px;font-weight:normal;color:#1E293B'>{title_sub}</span>"
     )
-    return dict(
-        template="plotly_white",
-        separators=",.",
-        title=dict(
-            text=title_html,
-            font=dict(size=15, color="#1E3A5F", family="Inter, Segoe UI, sans-serif"),
-            x=0.0, xanchor="left", y=0.96, yanchor="top",
-        ),
-        font=dict(family="Inter, Segoe UI, sans-serif", size=12, color="#1E293B"),
-        paper_bgcolor="#FFFFFF",
-        plot_bgcolor="#FFFFFF",
-        height=height,
-        hovermode="x unified",
-        hoverlabel=dict(bgcolor="#FFFFFF", bordercolor="#CBD5E1", font=dict(size=12, color="#1E293B")),
-        margin=dict(l=92, r=28, t=82, b=bottom_margin),
-        xaxis=dict(
-            title=dict(text=x_title, font=dict(size=12, color="#334155"), standoff=12),
-            showgrid=True, gridcolor="#E2E8F0", gridwidth=1, zeroline=False,
-            linecolor="#CBD5E1", tickfont=dict(color="#334155"),
-        ),
-        yaxis=dict(
-            title=dict(text=y_title, font=dict(size=12, color="#334155"), standoff=10),
-            showgrid=True, gridcolor="#E2E8F0", gridwidth=1, zeroline=True, zerolinecolor="#CBD5E1",
-            linecolor="#CBD5E1", tickfont=dict(color="#334155"),
-            tickformat=",.0f",
-        ),
-        legend=dict(
-            orientation="h", yanchor="top", y=legend_y, xanchor="left", x=0.0,
-            bgcolor="#F8FAFC", bordercolor="#DCE3EC", borderwidth=1,
-            font=dict(size=11, color="#1E293B"), tracegroupgap=6,
-        ),
-    )
+    return {
+        "template": "plotly_white",
+        "separators": ",.",
+        "title": {
+            "text": title_html,
+            "font": {
+                "size": 15,
+                "color": "#0F172A",
+                "family": "Inter, Segoe UI, sans-serif",
+            },
+            "x": 0.0,
+            "xanchor": "left",
+            "y": 0.96,
+            "yanchor": "top",
+        },
+        "font": {
+            "family": "Inter, Segoe UI, sans-serif",
+            "size": 12,
+            "color": "#0F172A",
+        },
+        "paper_bgcolor": "#FFFFFF",
+        "plot_bgcolor": "#FFFFFF",
+        "height": height,
+        "hovermode": "x unified",
+        "hoverlabel": {
+            "bgcolor": "#FFFFFF",
+            "bordercolor": "#94A3B8",
+            "font": {"size": 12, "color": "#0F172A"},
+        },
+        "margin": {"l": 92, "r": 28, "t": 82, "b": bottom_margin},
+        "xaxis": {
+            "title": {
+                "text": x_title,
+                "font": {"size": 12, "color": "#0F172A"},
+                "standoff": 12,
+            },
+            "showgrid": True,
+            "gridcolor": "#CBD5E1",
+            "gridwidth": 1,
+            "zeroline": False,
+            "linecolor": "#64748B",
+            "tickfont": {"color": "#0F172A"},
+        },
+        "yaxis": {
+            "title": {
+                "text": y_title,
+                "font": {"size": 12, "color": "#0F172A"},
+                "standoff": 10,
+            },
+            "showgrid": True,
+            "gridcolor": "#CBD5E1",
+            "gridwidth": 1,
+            "zeroline": True,
+            "zerolinecolor": "#64748B",
+            "linecolor": "#64748B",
+            "tickfont": {"color": "#0F172A"},
+            "tickformat": ",.0f",
+        },
+        "legend": {
+            "orientation": "h",
+            "yanchor": "top",
+            "y": legend_y,
+            "xanchor": "left",
+            "x": 0.0,
+            "bgcolor": "#F8FAFC",
+            "bordercolor": "#94A3B8",
+            "borderwidth": 1,
+            "font": {"size": 11, "color": "#0F172A"},
+            "tracegroupgap": 6,
+        },
+    }
 
 
 def plot_deterministischer_verlauf_plotly(
@@ -2712,7 +2751,7 @@ def render_produkt_detailseite(
 
     st.plotly_chart(
         plot_einzelprodukt_verlauf_plotly(produkt_name, r, r_etf, jahre_x, det_anspar_j, feste_rendite_pa, is_real),
-        use_container_width=True, config=PLOTLY_CONFIG,
+        use_container_width=True, config=PLOTLY_CONFIG, theme=None,
     )
 
     steuer_modus_txt = (
@@ -3117,7 +3156,7 @@ def main() -> None:
         st.header("1. Kapitalstock-Verlauf bei fester Verzinsung")
         st.plotly_chart(
             plot_deterministischer_verlauf_plotly(det_res, det_jahre_x, det_anspar_j, det_rendite_pct / 100.0, is_real),
-            use_container_width=True, config=PLOTLY_CONFIG,
+            use_container_width=True, config=PLOTLY_CONFIG, theme=None
         )
 
         st.header(f"2. Zerlegung von Gesamtvermögen, Steuern und Produktkosten ({darstellung})")
@@ -3171,7 +3210,7 @@ def main() -> None:
         )
         st.plotly_chart(
             plot_tornado_einfluss_plotly(df_tornado, tornado_ziel, is_real),
-            use_container_width=True, config=PLOTLY_CONFIG,
+            use_container_width=True, config=PLOTLY_CONFIG, theme=None
         )
 
         st.header(f"5. Zweidimensionale Sensitivitätsmatrix ({darstellung})")
@@ -3186,7 +3225,7 @@ def main() -> None:
         )
         st.plotly_chart(
             plot_heatmap_duo_plotly(df_hyb_r if is_real else df_hyb_n, df_av_r if is_real else df_av_n, df_gew_hm, unit_short),
-            use_container_width=True, config=PLOTLY_CONFIG,
+            use_container_width=True, config=PLOTLY_CONFIG, theme=None
         )
         with st.expander("Gewinner-Matrix je Parameter-Kombination anzeigen"):
             st.dataframe(df_gew_hm, use_container_width=True)
@@ -3218,7 +3257,7 @@ def main() -> None:
             st.plotly_chart(
                 plot_strategie_verteilung_vergleich_plotly(
                     roll_data["summary_real"] if is_real else roll_data["summary_nom"],
-                    "Methode A (Rollierende Startmonate)", unit_short,
+                    "Methode A (Rollierende Startmonate)", unit_short, theme=None
                 ),
                 use_container_width=True, config=PLOTLY_CONFIG,
             )
@@ -3240,7 +3279,7 @@ def main() -> None:
                     umschichtung_jahre=int(umsch_jahre_vor), hat_umschichtung=hat_umsch_strat,
                     strategie=strat_roll, methode_label="Methode A (Rollierende Startmonate)",
                     wert_typ=unit_short, x_label="Simulationsjahr (0 = Beginn der Einzahlphase)",
-                    y_skala=yskala_roll,
+                    y_skala=yskala_roll, theme=None
                 ),
                 use_container_width=True, config=PLOTLY_CONFIG,
             )
@@ -3251,7 +3290,8 @@ def main() -> None:
                     roll_data["pleite_kurve"],
                     x_label="Jahre seit Rentenbeginn",
                     titel_haupt="Pleitewahrscheinlichkeit in der Auszahlphase (Methode A)",
-                    titel_unter=f"Anteil erschöpfter historischer Fenster bei {ziel_entnahme_real:,.0f} Euro realer Monatsrente".replace(",", "."),
+                    titel_unter=f"Anteil erschöpfter historischer Fenster bei {ziel_entnahme_real:,.0f} Euro realer Monatsrente".replace(",", "."), 
+                    theme=None
                 ),
                 use_container_width=True, config=PLOTLY_CONFIG,
             )
@@ -3281,7 +3321,7 @@ def main() -> None:
         st.plotly_chart(
             plot_strategie_verteilung_vergleich_plotly(
                 boot_data["summary_real"] if is_real else boot_data["summary_nom"],
-                "Methode B (Kalibrierter Block-Bootstrap)", unit_short,
+                "Methode B (Kalibrierter Block-Bootstrap)", unit_short, theme=None
             ),
             use_container_width=True, config=PLOTLY_CONFIG,
         )
@@ -3303,7 +3343,7 @@ def main() -> None:
                 umschichtung_jahre=int(umsch_jahre_vor), hat_umschichtung=hat_umsch_boot,
                 strategie=strat_boot, methode_label="Methode B (Block-Bootstrap)",
                 wert_typ=unit_short, x_label="Lebensalter (Jahre)",
-                y_skala=yskala_boot,
+                y_skala=yskala_boot, theme=None
             ),
             use_container_width=True, config=PLOTLY_CONFIG,
         )
@@ -3315,6 +3355,7 @@ def main() -> None:
                 x_label="Lebensalter (Jahre)",
                 titel_haupt="Pleitewahrscheinlichkeit nach Lebensalter (Methode B)",
                 titel_unter=f"Auszahlplan bei {ziel_entnahme_real:,.0f} Euro realer Monatsrente ({boot_n_pfade} Block-Bootstrap-Pfade)".replace(",", "."),
+                theme=None
             ),
             use_container_width=True, config=PLOTLY_CONFIG,
         )
