@@ -19,7 +19,7 @@ import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_EXCEL = BASE_DIR / "msci_world_timeseries.xlsx"
-CACHE_VERSION = "v9_dossiers"
+CACHE_VERSION = "v10_tornado_all"
 
 # Gesetzliche Ertragsanteilstabelle (§ 22 Nr. 1 Satz 3 Buchst. a Doppelbuchst. bb EStG)
 ERTRAGSANTEIL_TABELLE: Dict[int, float] = {
@@ -1783,7 +1783,7 @@ def simuliere_pfad(
 # 5. ANALYSE-METHODEN: DETERMINISTISCH + TORNADO, ROLLIEREND, BOOTSTRAP
 # =============================================================================
 
-def berechne_deterministisch_und_sensitivitaet(
+def berechne_deterministischen_basisverlauf(
     feste_rendite_pa: float,
     anspar_jahre: int,
     entnahme_jahre: int,
@@ -1793,9 +1793,7 @@ def berechne_deterministisch_und_sensitivitaet(
     makro: MakroParameter,
     steuer: SteuerParameter,
     kosten: ProduktKosten,
-    gebuehren_grid: Sequence[float],
-    steuer_grid: Sequence[float],
-) -> Tuple[Dict[str, Dict], np.ndarray, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+) -> Tuple[Dict[str, Dict], np.ndarray]:
     n_anspar_m = anspar_jahre * 12
     n_tot_m = (anspar_jahre + entnahme_jahre) * 12
 
@@ -1812,163 +1810,333 @@ def berechne_deterministisch_und_sensitivitaet(
         renteneintritt_alter=renteneintritt_alter, makro=makro, steuer=steuer, kosten=kosten,
         allokation=reine_aktien_allo, record_monthly_full=True,
     )
+    return det_res, jahre_x
 
-    mat_hyb_real = np.zeros((len(steuer_grid), len(gebuehren_grid)))
-    mat_av_real = np.zeros((len(steuer_grid), len(gebuehren_grid)))
-    mat_hyb_nom = np.zeros((len(steuer_grid), len(gebuehren_grid)))
-    mat_av_nom = np.zeros((len(steuer_grid), len(gebuehren_grid)))
-    gew = np.empty((len(steuer_grid), len(gebuehren_grid)), dtype=object)
 
-    for ri, st_a in enumerate(steuer_grid):
-        st_c = replace(steuer, steuersatz_alter=st_a, progressiver_est_tarif=False)
-        for ci, gb in enumerate(gebuehren_grid):
-            k_c = replace(kosten, av_depotgebuehr_pa=gb)
-            erg = simuliere_pfad(
-                p_arr, y_arr, mo_arr, n_anspar_monate=n_anspar_m,
-                start_budget_real=start_budget_real, ziel_entnahme_real=ziel_entnahme_real,
-                renteneintritt_alter=renteneintritt_alter, makro=makro, steuer=st_c, kosten=k_c,
-                allokation=reine_aktien_allo,
-                strategien_filter=[
-                    "Hybrid (Altersvorsorgedepot und ETF)",
-                    "Altersvorsorgedepot komplett",
-                    "Freies ETF-Depot",
-                ],
-            )
-            vh_r = erg["Hybrid (Altersvorsorgedepot und ETF)"]["gesamt_netto_real"]
-            va_r = erg["Altersvorsorgedepot komplett"]["gesamt_netto_real"]
-            ve_r = erg["Freies ETF-Depot"]["gesamt_netto_real"]
-            mat_hyb_real[ri, ci] = (vh_r - ve_r) / 1000.0
-            mat_av_real[ri, ci] = (va_r - ve_r) / 1000.0
+def _klammer_bounds(
+    val: float, lo_std: float, hi_std: float, min_lim: float, max_lim: float, pad: float
+) -> Tuple[float, float]:
+    lo = lo_std if val >= lo_std else max(min_lim, val - pad)
+    hi = hi_std if val <= hi_std else min(max_lim, val + pad)
+    if hi - lo < 1e-9:
+        lo = max(min_lim, val - pad)
+        hi = min(max_lim, val + pad)
+    return lo, hi
 
-            vh_n = erg["Hybrid (Altersvorsorgedepot und ETF)"]["gesamt_netto_nom"]
-            va_n = erg["Altersvorsorgedepot komplett"]["gesamt_netto_nom"]
-            ve_n = erg["Freies ETF-Depot"]["gesamt_netto_nom"]
-            mat_hyb_nom[ri, ci] = (vh_n - ve_n) / 1000.0
-            mat_av_nom[ri, ci] = (va_n - ve_n) / 1000.0
 
-            cand = {
-                "Hybrid (Altersvorsorgedepot und ETF)": vh_r,
-                "Altersvorsorgedepot komplett": va_r,
-                "Freies ETF-Depot": ve_r,
-            }
-            gew[ri, ci] = max(cand, key=cand.get)
+def _baue_tornado_parameter_specs(
+    aktiv_strategien: Sequence[str],
+    ist_vergleich: bool,
+    feste_rendite_pa: float,
+    start_budget_real: float,
+    makro: MakroParameter,
+    steuer: SteuerParameter,
+    kosten: ProduktKosten,
+) -> List[Tuple[str, str, str, str, Dict[str, Any], Dict[str, Any]]]:
+    """
+    Erzeugt eine dynamisch an die gewaehlte(n) Strategie(n) angepasste Liste von
+    (Variable, Label_Basis, Label_Niedrig, Label_Hoch, kw_low, kw_high).
+    """
+    aktiv = set(aktiv_strategien)
+    hat_hyb = "Hybrid (Altersvorsorgedepot und ETF)" in aktiv
+    hat_etf = "Freies ETF-Depot" in aktiv
+    hat_av = "Altersvorsorgedepot komplett" in aktiv
+    hat_netto = "Schicht 3 Nettopolice" in aktiv
+    hat_harf = "HARF22 Bruttopolice" in aktiv
 
-    base_hyb_real = det_res["Hybrid (Altersvorsorgedepot und ETF)"]["gesamt_netto_real"]
-    base_hyb_nom = det_res["Hybrid (Altersvorsorgedepot und ETF)"]["gesamt_netto_nom"]
-    base_delta_real = base_hyb_real - det_res["Freies ETF-Depot"]["gesamt_netto_real"]
-    base_delta_nom = base_hyb_nom - det_res["Freies ETF-Depot"]["gesamt_netto_nom"]
+    hat_av_teil = hat_hyb or hat_av
+    hat_etf_teil = hat_hyb or hat_etf
+    hat_alter_est = hat_hyb or hat_av or hat_netto or hat_harf
 
-    def _eval_case(r_pa=feste_rendite_pa, sb=start_budget_real, m_c=makro, st_c=steuer, k_c=kosten) -> Tuple[float, float, float, float]:
-        pa_case = 100.0 * ((1.0 + r_pa) ** jahre_x)
+    specs: List[Tuple[str, str, str, str, Dict[str, Any], Dict[str, Any]]] = []
+
+    # 1. Universelle Makro- & Eingabe-Treiber
+    r_lo = max(0.01, feste_rendite_pa - 0.02)
+    r_hi = min(0.15, feste_rendite_pa + 0.02)
+    specs.append((
+        "Feste Jahresrendite",
+        _fmt_pct(feste_rendite_pa, 2),
+        _fmt_pct(r_lo, 1),
+        _fmt_pct(r_hi, 1),
+        dict(r_pa=r_lo),
+        dict(r_pa=r_hi),
+    ))
+
+    delta_sb = max(100.0, round((start_budget_real * 0.20) / 25.0) * 25.0)
+    sb_lo = max(50.0, start_budget_real - delta_sb)
+    sb_hi = start_budget_real + delta_sb
+    specs.append((
+        "Monatliche Sparrate (real)",
+        _fmt_eur(start_budget_real),
+        _fmt_eur(sb_lo),
+        _fmt_eur(sb_hi),
+        dict(sb=sb_lo),
+        dict(sb=sb_hi),
+    ))
+
+    inf_lo = max(0.0, makro.inflation_pa - 0.01)
+    inf_hi = min(0.06, makro.inflation_pa + 0.01)
+    specs.append((
+        "Inflation pro Jahr",
+        _fmt_pct(makro.inflation_pa, 1),
+        _fmt_pct(inf_lo, 1),
+        _fmt_pct(inf_hi, 1),
+        dict(m_c=replace(makro, inflation_pa=inf_lo, dynamik_sparrate_pa=inf_lo, dynamik_entnahme_pa=inf_lo)),
+        dict(m_c=replace(makro, inflation_pa=inf_hi, dynamik_sparrate_pa=inf_hi, dynamik_entnahme_pa=inf_hi)),
+    ))
+
+    # 2. Altersvorsorgedepot-spezifische Parameter (Hybrid / AV komplett)
+    if hat_av_teil:
+        av_lo, av_hi = _klammer_bounds(kosten.av_depotgebuehr_pa, 0.000, 0.008, 0.0, 0.015, 0.003)
+        specs.append((
+            "Depotgebühr Altersvorsorgedepot",
+            _fmt_pct(kosten.av_depotgebuehr_pa, 2),
+            _fmt_pct(av_lo, 2),
+            _fmt_pct(av_hi, 2),
+            dict(k_c=replace(kosten, av_depotgebuehr_pa=av_lo)),
+            dict(k_c=replace(kosten, av_depotgebuehr_pa=av_hi)),
+        ))
+        ansp_lo, ansp_hi = _klammer_bounds(steuer.steuersatz_anspar, 0.25, 0.45, 0.14, 0.45, 0.05)
+        specs.append((
+            "Grenzsteuersatz Ansparphase",
+            _fmt_pct(steuer.steuersatz_anspar, 0),
+            _fmt_pct(ansp_lo, 0),
+            _fmt_pct(ansp_hi, 0),
+            dict(st_c=replace(steuer, steuersatz_anspar=ansp_lo)),
+            dict(st_c=replace(steuer, steuersatz_anspar=ansp_hi)),
+        ))
+
+    # 3. Freies ETF-Depot / Hybrid spezifische Steuer- und Kostentreiber
+    if hat_etf_teil:
+        bz_lo, bz_hi = _klammer_bounds(makro.basiszins_vorabpauschale_pa, 0.005, 0.040, 0.0, 0.06, 0.01)
+        specs.append((
+            "Basiszins Vorabpauschale",
+            _fmt_pct(makro.basiszins_vorabpauschale_pa, 1),
+            _fmt_pct(bz_lo, 1),
+            _fmt_pct(bz_hi, 1),
+            dict(m_c=replace(makro, basiszins_vorabpauschale_pa=bz_lo)),
+            dict(m_c=replace(makro, basiszins_vorabpauschale_pa=bz_hi)),
+        ))
+        abg_lo, abg_hi = _klammer_bounds(steuer.abgeltungssteuer, 0.20, 0.30, 0.15, 0.40, 0.03)
+        specs.append((
+            "Abgeltungssteuer (inkl. Soli)",
+            _fmt_pct(steuer.abgeltungssteuer, 2),
+            _fmt_pct(abg_lo, 1),
+            _fmt_pct(abg_hi, 1),
+            dict(st_c=replace(steuer, abgeltungssteuer=abg_lo)),
+            dict(st_c=replace(steuer, abgeltungssteuer=abg_hi)),
+        ))
+
+    if hat_etf and not ist_vergleich:
+        pb_lo, pb_hi = _klammer_bounds(steuer.sparer_pauschbetrag_pa, 0.0, 2000.0, 0.0, 4000.0, 500.0)
+        specs.append((
+            "Jährlicher Sparer-Pauschbetrag",
+            _fmt_eur(steuer.sparer_pauschbetrag_pa),
+            _fmt_eur(pb_lo),
+            _fmt_eur(pb_hi),
+            dict(st_c=replace(steuer, sparer_pauschbetrag_pa=pb_lo)),
+            dict(st_c=replace(steuer, sparer_pauschbetrag_pa=pb_hi)),
+        ))
+        ter_lo, ter_hi = _klammer_bounds(kosten.ter_pa, 0.0004, 0.0050, 0.0, 0.015, 0.0015)
+        specs.append((
+            "Jährliche Fondskosten ETF (TER)",
+            _fmt_pct(kosten.ter_pa, 2),
+            _fmt_pct(ter_lo, 2),
+            _fmt_pct(ter_hi, 2),
+            dict(k_c=replace(kosten, ter_pa=ter_lo)),
+            dict(k_c=replace(kosten, ter_pa=ter_hi)),
+        ))
+        etf_g_lo, etf_g_hi = _klammer_bounds(kosten.etf_depotgebuehr_pa, 0.0, 0.0040, 0.0, 0.01, 0.002)
+        specs.append((
+            "Depotgebühr freies ETF-Depot",
+            _fmt_pct(kosten.etf_depotgebuehr_pa, 2),
+            _fmt_pct(etf_g_lo, 2),
+            _fmt_pct(etf_g_hi, 2),
+            dict(k_c=replace(kosten, etf_depotgebuehr_pa=etf_g_lo)),
+            dict(k_c=replace(kosten, etf_depotgebuehr_pa=etf_g_hi)),
+        ))
+
+    # 4. Ruhestands-Einkommensteuer (fuer alle ESt-pflichtigen Modelle)
+    if hat_alter_est:
+        st_basis_lbl = (
+            f"§ 32a (Basis {_fmt_eur(steuer.sonstiges_einkommen_alter_real)})"
+            if steuer.progressiver_est_tarif
+            else _fmt_pct(steuer.steuersatz_alter, 0)
+        )
+        specs.append((
+            "Steuersatz im Ruhestand",
+            st_basis_lbl,
+            "18 % (flach)",
+            "42 % (flach)",
+            dict(st_c=replace(steuer, steuersatz_alter=0.18, progressiver_est_tarif=False)),
+            dict(st_c=replace(steuer, steuersatz_alter=0.42, progressiver_est_tarif=False)),
+        ))
+
+    # 5. Schicht 3 Nettopolice spezifische Parameter
+    if hat_netto:
+        ng_lo, ng_hi = _klammer_bounds(kosten.s3_netto_gamma_pa, 0.0005, 0.0050, 0.0, 0.012, 0.0015)
+        specs.append((
+            "Nettopolice Guthabenkosten (Gamma)",
+            _fmt_pct(kosten.s3_netto_gamma_pa, 2),
+            _fmt_pct(ng_lo, 2),
+            _fmt_pct(ng_hi, 2),
+            dict(k_c=replace(kosten, s3_netto_gamma_pa=ng_lo)),
+            dict(k_c=replace(kosten, s3_netto_gamma_pa=ng_hi)),
+        ))
+        ns_lo, ns_hi = _klammer_bounds(kosten.s3_netto_stueckkosten_pa, 0.0, 72.0, 0.0, 180.0, 24.0)
+        specs.append((
+            "Nettopolice Stückkosten pro Jahr",
+            _fmt_eur(kosten.s3_netto_stueckkosten_pa),
+            _fmt_eur(ns_lo),
+            _fmt_eur(ns_hi),
+            dict(k_c=replace(kosten, s3_netto_stueckkosten_pa=ns_lo)),
+            dict(k_c=replace(kosten, s3_netto_stueckkosten_pa=ns_hi)),
+        ))
+        if not ist_vergleich:
+            ter_lo, ter_hi = _klammer_bounds(kosten.ter_pa, 0.0004, 0.0050, 0.0, 0.015, 0.0015)
+            specs.append((
+                "Jährliche Fondskosten ETF (TER)",
+                _fmt_pct(kosten.ter_pa, 2),
+                _fmt_pct(ter_lo, 2),
+                _fmt_pct(ter_hi, 2),
+                dict(k_c=replace(kosten, ter_pa=ter_lo)),
+                dict(k_c=replace(kosten, ter_pa=ter_hi)),
+            ))
+
+    # 6. HARF22 Bruttopolice spezifische Parameter
+    if hat_harf:
+        hb_lo, hb_hi = _klammer_bounds(kosten.s3_brutto_beta_quote, 0.050, 0.130, 0.0, 0.16, 0.025)
+        specs.append((
+            "HARF22 laufende Beitragskosten (Beta)",
+            _fmt_pct(kosten.s3_brutto_beta_quote, 2),
+            _fmt_pct(hb_lo, 1),
+            _fmt_pct(hb_hi, 1),
+            dict(k_c=replace(kosten, s3_brutto_beta_quote=hb_lo)),
+            dict(k_c=replace(kosten, s3_brutto_beta_quote=hb_hi)),
+        ))
+        ha_lo, ha_hi = _klammer_bounds(kosten.s3_brutto_alpha_quote, 0.000, 0.040, 0.0, 0.06, 0.015)
+        specs.append((
+            "HARF22 Abschlusskosten (Alpha)",
+            _fmt_pct(kosten.s3_brutto_alpha_quote, 2),
+            _fmt_pct(ha_lo, 1),
+            _fmt_pct(ha_hi, 1),
+            dict(k_c=replace(kosten, s3_brutto_alpha_quote=ha_lo)),
+            dict(k_c=replace(kosten, s3_brutto_alpha_quote=ha_hi)),
+        ))
+        hg_lo, hg_hi = _klammer_bounds(kosten.s3_brutto_gamma_pa, 0.000, 0.0040, 0.0, 0.012, 0.0015)
+        specs.append((
+            "HARF22 Guthabenkosten Anspar (Gamma)",
+            _fmt_pct(kosten.s3_brutto_gamma_pa, 3),
+            _fmt_pct(hg_lo, 2),
+            _fmt_pct(hg_hi, 2),
+            dict(k_c=replace(kosten, s3_brutto_gamma_pa=hg_lo)),
+            dict(k_c=replace(kosten, s3_brutto_gamma_pa=hg_hi)),
+        ))
+        hz_lo, hz_hi = _klammer_bounds(kosten.s3_brutto_auszahlkosten_quote, 0.000, 0.030, 0.0, 0.05, 0.010)
+        specs.append((
+            "HARF22 Kosten ab Rentenbeginn",
+            _fmt_pct(kosten.s3_brutto_auszahlkosten_quote, 2),
+            _fmt_pct(hz_lo, 1),
+            _fmt_pct(hz_hi, 1),
+            dict(k_c=replace(kosten, s3_brutto_auszahlkosten_quote=hz_lo)),
+            dict(k_c=replace(kosten, s3_brutto_auszahlkosten_quote=hz_hi)),
+        ))
+        ter_h_akt = kosten.s3_brutto_ter_pa if kosten.s3_brutto_ter_override_aktiv else kosten.ter_pa
+        ht_lo, ht_hi = _klammer_bounds(ter_h_akt, 0.0004, 0.0060, 0.0, 0.025, 0.0020)
+        specs.append((
+            "HARF22 Fondskosten (TER im Mantel)",
+            _fmt_pct(ter_h_akt, 2),
+            _fmt_pct(ht_lo, 2),
+            _fmt_pct(ht_hi, 2),
+            dict(k_c=replace(kosten, s3_brutto_ter_override_aktiv=True, s3_brutto_ter_pa=ht_lo)),
+            dict(k_c=replace(kosten, s3_brutto_ter_override_aktiv=True, s3_brutto_ter_pa=ht_hi)),
+        ))
+
+    return specs
+
+
+def berechne_tornado_analyse(
+    feste_rendite_pa: float,
+    anspar_jahre: int,
+    entnahme_jahre: int,
+    start_budget_real: float,
+    ziel_entnahme_real: float,
+    renteneintritt_alter: int,
+    makro: MakroParameter,
+    steuer: SteuerParameter,
+    kosten: ProduktKosten,
+    produkt_a: str,
+    produkt_b: Optional[str] = None,
+) -> pd.DataFrame:
+    """
+    Universelle Tornado-Einflussanalyse:
+    - produkt_b is None: Sensitivitaet von Gesamtauszahlungen plus Endvermoegen fuer `produkt_a`.
+    - produkt_b gesetzt: Sensitivitaet des Vorteils (`produkt_a` minus `produkt_b`).
+    Parameter passen sich automatisch an die ausgewaehlte(n) Strategie(n) an.
+    """
+    n_anspar_m = anspar_jahre * 12
+    n_tot_m = (anspar_jahre + entnahme_jahre) * 12
+    dates = pd.date_range("2026-01-01", periods=n_tot_m + 1, freq="MS")
+    jahre_x = np.arange(n_tot_m + 1, dtype=float) / 12.0
+    p_base = 100.0 * ((1.0 + feste_rendite_pa) ** jahre_x)
+    y_arr = dates.year.to_numpy()
+    mo_arr = dates.month.to_numpy()
+    reine_aktien_allo = PortfolioAllokation(1.0, 1.0, 0.0, 0, 1)
+
+    ist_vergleich = produkt_b is not None
+    filter_list = [produkt_a] if not ist_vergleich else [produkt_a, produkt_b]
+
+    def _eval_metric(
+        r_pa: float = feste_rendite_pa,
+        sb: float = start_budget_real,
+        m_c: MakroParameter = makro,
+        st_c: SteuerParameter = steuer,
+        k_c: ProduktKosten = kosten,
+    ) -> Tuple[float, float]:
+        pa_case = p_base if abs(r_pa - feste_rendite_pa) < 1e-12 else 100.0 * ((1.0 + r_pa) ** jahre_x)
         e = simuliere_pfad(
             pa_case, y_arr, mo_arr, n_anspar_monate=n_anspar_m,
             start_budget_real=sb, ziel_entnahme_real=ziel_entnahme_real,
             renteneintritt_alter=renteneintritt_alter, makro=m_c, steuer=st_c, kosten=k_c,
-            allokation=reine_aktien_allo,
-            strategien_filter=["Hybrid (Altersvorsorgedepot und ETF)", "Freies ETF-Depot"],
+            allokation=reine_aktien_allo, strategien_filter=filter_list,
         )
-        hr = e["Hybrid (Altersvorsorgedepot und ETF)"]["gesamt_netto_real"]
-        hn = e["Hybrid (Altersvorsorgedepot und ETF)"]["gesamt_netto_nom"]
-        dr = hr - e["Freies ETF-Depot"]["gesamt_netto_real"]
-        dn = hn - e["Freies ETF-Depot"]["gesamt_netto_nom"]
-        return hr, hn, dr, dn
+        if not ist_vergleich:
+            return e[produkt_a]["gesamt_netto_real"], e[produkt_a]["gesamt_netto_nom"]
+        return (
+            e[produkt_a]["gesamt_netto_real"] - e[produkt_b]["gesamt_netto_real"],
+            e[produkt_a]["gesamt_netto_nom"] - e[produkt_b]["gesamt_netto_nom"],
+        )
 
-    r_lo = max(0.01, feste_rendite_pa - 0.02)
-    r_hi = feste_rendite_pa + 0.02
-    sb_lo = max(50.0, start_budget_real - 100.0)
-    sb_hi = start_budget_real + 100.0
-    inf_lo = max(0.0, makro.inflation_pa - 0.01)
-    inf_hi = makro.inflation_pa + 0.01
-    st_basis_lbl = f"§ 32a (Basis {steuer.sonstiges_einkommen_alter_real:,.0f} Euro)".replace(",", ".") if steuer.progressiver_est_tarif else f"{steuer.steuersatz_alter * 100:.0f} %"
+    base_real, base_nom = _eval_metric()
+    specs = _baue_tornado_parameter_specs(
+        filter_list, ist_vergleich, feste_rendite_pa, start_budget_real, makro, steuer, kosten
+    )
 
-    tornado_specs = [
-        (
-            "Feste Jahresrendite",
-            f"{feste_rendite_pa * 100:.2f} %".replace(".", ","),
-            f"{r_lo * 100:.1f} %".replace(".", ","),
-            f"{r_hi * 100:.1f} %".replace(".", ","),
-            dict(r_pa=r_lo),
-            dict(r_pa=r_hi),
-        ),
-        (
-            "Monatliche Sparrate (real)",
-            f"{start_budget_real:,.0f} Euro".replace(",", "."),
-            f"{sb_lo:,.0f} Euro".replace(",", "."),
-            f"{sb_hi:,.0f} Euro".replace(",", "."),
-            dict(sb=sb_lo),
-            dict(sb=sb_hi),
-        ),
-        (
-            "Inflation pro Jahr",
-            f"{makro.inflation_pa * 100:.1f} %".replace(".", ","),
-            f"{inf_lo * 100:.1f} %".replace(".", ","),
-            f"{inf_hi * 100:.1f} %".replace(".", ","),
-            dict(m_c=replace(makro, inflation_pa=inf_lo, dynamik_sparrate_pa=inf_lo, dynamik_entnahme_pa=inf_lo)),
-            dict(m_c=replace(makro, inflation_pa=inf_hi, dynamik_sparrate_pa=inf_hi, dynamik_entnahme_pa=inf_hi)),
-        ),
-        (
-            "Depotgebühr Altersvorsorgedepot",
-            f"{kosten.av_depotgebuehr_pa * 100:.2f} %".replace(".", ","),
-            "0,0 %",
-            "0,8 %",
-            dict(k_c=replace(kosten, av_depotgebuehr_pa=0.0)),
-            dict(k_c=replace(kosten, av_depotgebuehr_pa=0.008)),
-        ),
-        (
-            "Steuersatz im Ruhestand",
-            st_basis_lbl,
-            "24 % (flach)",
-            "42 % (flach)",
-            dict(st_c=replace(steuer, steuersatz_alter=0.24, progressiver_est_tarif=False)),
-            dict(st_c=replace(steuer, steuersatz_alter=0.42, progressiver_est_tarif=False)),
-        ),
-        (
-            "Basiszins Vorabpauschale",
-            f"{makro.basiszins_vorabpauschale_pa * 100:.1f} %".replace(".", ","),
-            "0,5 %",
-            "4,0 %",
-            dict(m_c=replace(makro, basiszins_vorabpauschale_pa=0.005)),
-            dict(m_c=replace(makro, basiszins_vorabpauschale_pa=0.040)),
-        ),
-    ]
-
-    tornado_rows = []
-    for var_name, lbl_basis, lbl_low, lbl_high, kw_low, kw_high in tornado_specs:
-        hr_l, hn_l, dr_l, dn_l = _eval_case(**kw_low)
-        hr_h, hn_h, dr_h, dn_h = _eval_case(**kw_high)
-        tornado_rows.append({
+    rows = []
+    for var_name, lbl_basis, lbl_low, lbl_high, kw_low, kw_high in specs:
+        val_r_lo, val_n_lo = _eval_metric(**kw_low)
+        val_r_hi, val_n_hi = _eval_metric(**kw_high)
+        rows.append({
             "Variable": var_name,
             "Label_Basis": lbl_basis,
             "Label_Niedrig": lbl_low,
             "Label_Hoch": lbl_high,
-            "Achse_Label": f"<b>{var_name}</b><br><span style='font-size:10.5px;color:#94A3B8'>Basis: {lbl_basis} | Intervall: {lbl_low} bis {lbl_high}</span>",
-            "Hyb_Real_Niedrig": hr_l - base_hyb_real,
-            "Hyb_Real_Hoch": hr_h - base_hyb_real,
-            "Hyb_Nom_Niedrig": hn_l - base_hyb_nom,
-            "Hyb_Nom_Hoch": hn_h - base_hyb_nom,
-            "Delta_Real_Niedrig": dr_l - base_delta_real,
-            "Delta_Real_Hoch": dr_h - base_delta_real,
-            "Delta_Nom_Niedrig": dn_l - base_delta_nom,
-            "Delta_Nom_Hoch": dn_h - base_delta_nom,
-            "Basis_Hyb_Real": base_hyb_real,
-            "Basis_Hyb_Nom": base_hyb_nom,
-            "Basis_Delta_Real": base_delta_real,
-            "Basis_Delta_Nom": base_delta_nom,
+            "Achse_Label": (
+                f"<b>{var_name}</b><br>"
+                f"<span style='font-size:10.5px;color:#94A3B8'>Basis: {lbl_basis} | Intervall: {lbl_low} bis {lbl_high}</span>"
+            ),
+            "Delta_Real_Niedrig": val_r_lo - base_real,
+            "Delta_Real_Hoch": val_r_hi - base_real,
+            "Delta_Nom_Niedrig": val_n_lo - base_nom,
+            "Delta_Nom_Hoch": val_n_hi - base_nom,
+            "Neu_Real_Niedrig": val_r_lo,
+            "Neu_Real_Hoch": val_r_hi,
+            "Neu_Nom_Niedrig": val_n_lo,
+            "Neu_Nom_Hoch": val_n_hi,
+            "Basis_Real": base_real,
+            "Basis_Nom": base_nom,
         })
-    df_tornado = pd.DataFrame(tornado_rows)
-
-    cols = [f"{g * 100:.1f} %" for g in gebuehren_grid]
-    idx = [f"{s * 100:.0f} %" for s in steuer_grid]
-    return (
-        det_res,
-        jahre_x,
-        pd.DataFrame(mat_hyb_real, index=idx, columns=cols),
-        pd.DataFrame(mat_av_real, index=idx, columns=cols),
-        pd.DataFrame(mat_hyb_nom, index=idx, columns=cols),
-        pd.DataFrame(mat_av_nom, index=idx, columns=cols),
-        pd.DataFrame(gew, index=idx, columns=cols),
-        df_tornado,
-    )
+    return pd.DataFrame(rows)
 
 
 def _generiere_bootstrap_pfade_kalibriert(
@@ -2983,29 +3151,67 @@ def plot_vermoegens_und_abzugszerlegung_plotly(det_res: Dict[str, Dict], is_real
     return fig
 
 
-def plot_tornado_einfluss_plotly(df_tornado: pd.DataFrame, ziel_modus: str, is_real: bool) -> go.Figure:
+def plot_tornado_einfluss_plotly(
+    df_tornado: pd.DataFrame,
+    produkt_a: str,
+    is_real: bool,
+    produkt_b: Optional[str] = None,
+) -> go.Figure:
     unit_lbl = "real" if is_real else "nominal"
-    if ziel_modus.startswith("Vorteil"):
-        col_l = "Delta_Real_Niedrig" if is_real else "Delta_Nom_Niedrig"
-        col_h = "Delta_Real_Hoch" if is_real else "Delta_Nom_Hoch"
-        basis_v = float(df_tornado["Basis_Delta_Real" if is_real else "Basis_Delta_Nom"].iloc[0])
-        title_m = "Einfluss-Analyse (Tornado): Treiber des Vorteils Hybrid gegenüber freiem ETF-Depot"
+    col_l = "Delta_Real_Niedrig" if is_real else "Delta_Nom_Niedrig"
+    col_h = "Delta_Real_Hoch" if is_real else "Delta_Nom_Hoch"
+    col_nl = "Neu_Real_Niedrig" if is_real else "Neu_Nom_Niedrig"
+    col_nh = "Neu_Real_Hoch" if is_real else "Neu_Nom_Hoch"
+    basis_v = float(df_tornado["Basis_Real" if is_real else "Basis_Nom"].iloc[0])
+
+    ist_vergleich = produkt_b is not None
+    if ist_vergleich:
+        title_m = f"Direkter Produktvergleich (Tornado): {produkt_a} minus {produkt_b}"
+        basis_fmt = f"{basis_v:+,.0f} Euro".replace(",", ".")
+        title_sub = (
+            f"Aktueller Basis-Abstand: {basis_fmt} ({unit_lbl}) | "
+            f"Positiv (+) stärkt {produkt_a} · Negativ (-) stärkt {produkt_b}"
+        )
+        x_title = f"Veränderung des Abstands ({produkt_a} minus {produkt_b}, Euro, {unit_lbl})"
+        hover_neu_lbl = "Neuer Gesamtabstand (A minus B)"
+        hover_neu_fmt = "%{customdata[3]:+,.0f} Euro"
     else:
-        col_l = "Hyb_Real_Niedrig" if is_real else "Hyb_Nom_Niedrig"
-        col_h = "Hyb_Real_Hoch" if is_real else "Hyb_Nom_Hoch"
-        basis_v = float(df_tornado["Basis_Hyb_Real" if is_real else "Basis_Hyb_Nom"].iloc[0])
-        title_m = "Einfluss-Analyse (Tornado): Treiber von Gesamtauszahlungen plus Endvermögen (Hybrid)"
+        title_m = f"Einfluss-Analyse (Tornado): {produkt_a}"
+        title_sub = (
+            f"Aktuelles Gesamtergebnis (Auszahlungen + Restkapital): {_fmt_eur(basis_v)} ({unit_lbl}) | "
+            f"Jede Variable wird einzeln im angegebenen Intervall variiert"
+        )
+        x_title = f"Veränderung gegenüber aktuellem Basisszenario (Euro, {unit_lbl})"
+        hover_neu_lbl = "Neues Gesamtergebnis nach Steuern"
+        hover_neu_fmt = "%{customdata[3]:,.0f} Euro"
 
     df_s = df_tornado.copy()
-    df_s["Span"] = (df_s[col_h] - df_s[col_l]).abs()
+    # Sortiere nach groesster Gesamtwirkung (Spanne inkl. einseitiger Ausschlaege)
+    df_s["Span"] = np.maximum(
+        (df_s[col_h] - df_s[col_l]).abs(),
+        np.maximum(df_s[col_l].abs(), df_s[col_h].abs()),
+    )
     df_s = df_s.sort_values("Span", ascending=True)
 
     x_lo_vals = df_s[col_l].to_numpy()
     x_hi_vals = df_s[col_h].to_numpy()
-    txt_lo = [f"{lbl}: {_fmt_delta_kurz(v)}" if abs(v) >= 500 else f"{lbl}: 0 Euro"
-              for lbl, v in zip(df_s["Label_Niedrig"], x_lo_vals)]
-    txt_hi = [f"{lbl}: {_fmt_delta_kurz(v)}" if abs(v) >= 500 else f"{lbl}: 0 Euro"
-              for lbl, v in zip(df_s["Label_Hoch"], x_hi_vals)]
+    neu_lo_vals = df_s[col_nl].to_numpy()
+    neu_hi_vals = df_s[col_nh].to_numpy()
+
+    # Saubere Textlabels; bei gleichem Vorzeichen nur groesseres Ende aussen beschriften, kleineres innen/knapp
+    txt_lo = []
+    txt_hi = []
+    for lbl_l, lbl_h, v_l, v_h in zip(df_s["Label_Niedrig"], df_s["Label_Hoch"], x_lo_vals, x_hi_vals):
+        t_l = f"{lbl_l}: {_fmt_delta_kurz(v_l)}" if abs(v_l) >= 500 else f"{lbl_l}: 0 Euro"
+        t_h = f"{lbl_h}: {_fmt_delta_kurz(v_h)}" if abs(v_h) >= 500 else f"{lbl_h}: 0 Euro"
+        # Verhindere Label-Ueberlappung falls beide Balken auf derselben Seite liegen
+        if (v_l * v_h > 0) and abs(v_l - v_h) < max(abs(v_l), abs(v_h)) * 0.45:
+            if abs(v_l) <= abs(v_h):
+                t_l = ""
+            else:
+                t_h = ""
+        txt_lo.append(t_l)
+        txt_hi.append(t_h)
 
     fig = go.Figure()
     fig.add_vline(x=0.0, line_color="#E2E8F0", line_width=1.6)
@@ -3015,17 +3221,18 @@ def plot_tornado_einfluss_plotly(df_tornado: pd.DataFrame, ziel_modus: str, is_r
         x=x_lo_vals,
         orientation="h",
         name="Untere Intervallgrenze (niedrigerer Parameterwert)",
-        marker_color="#60A5FA",
+        marker=dict(color="rgba(96, 165, 250, 0.88)", line=dict(color="#93C5FD", width=0.8)),
         text=txt_lo,
         textposition="outside",
         textfont=dict(size=10.5, color="#BFDBFE"),
         cliponaxis=False,
-        customdata=np.column_stack([df_s["Variable"], df_s["Label_Basis"], df_s["Label_Niedrig"]]),
+        customdata=np.column_stack([df_s["Variable"], df_s["Label_Basis"], df_s["Label_Niedrig"], neu_lo_vals]),
         hovertemplate=(
             "<b>%{customdata[0]}</b><br>"
             "Aktuelle Basis: %{customdata[1]}<br>"
             "Getestete Untergrenze: %{customdata[2]}<br>"
-            "Veränderung gegenüber Basis: %{x:+,.0f} Euro<extra></extra>"
+            "Veränderung gegenüber Basis: %{x:+,.0f} Euro<br>"
+            f"{hover_neu_lbl}: {hover_neu_fmt}<extra></extra>"
         ),
     ))
     fig.add_trace(go.Bar(
@@ -3033,17 +3240,18 @@ def plot_tornado_einfluss_plotly(df_tornado: pd.DataFrame, ziel_modus: str, is_r
         x=x_hi_vals,
         orientation="h",
         name="Obere Intervallgrenze (höherer Parameterwert)",
-        marker_color="#2DD4BF",
+        marker=dict(color="rgba(45, 212, 191, 0.88)", line=dict(color="#5EEAD4", width=0.8)),
         text=txt_hi,
         textposition="outside",
         textfont=dict(size=10.5, color="#99F6E4"),
         cliponaxis=False,
-        customdata=np.column_stack([df_s["Variable"], df_s["Label_Basis"], df_s["Label_Hoch"]]),
+        customdata=np.column_stack([df_s["Variable"], df_s["Label_Basis"], df_s["Label_Hoch"], neu_hi_vals]),
         hovertemplate=(
             "<b>%{customdata[0]}</b><br>"
             "Aktuelle Basis: %{customdata[1]}<br>"
             "Getestete Obergrenze: %{customdata[2]}<br>"
-            "Veränderung gegenüber Basis: %{x:+,.0f} Euro<extra></extra>"
+            "Veränderung gegenüber Basis: %{x:+,.0f} Euro<br>"
+            f"{hover_neu_lbl}: {hover_neu_fmt}<extra></extra>"
         ),
     ))
 
@@ -3051,20 +3259,24 @@ def plot_tornado_einfluss_plotly(df_tornado: pd.DataFrame, ziel_modus: str, is_r
     max_x = float(max(0.0, x_lo_vals.max(), x_hi_vals.max()))
     span_x = max(10_000.0, max_x - min_x)
 
+    n_rows = len(df_s)
+    fig_height = max(520, 200 + 58 * n_rows)
+    legend_y = -0.18 if n_rows >= 9 else -0.22
+
     layout = _base_plotly_layout(
         title_main=title_m,
-        title_sub=f"Aktueller Basiswert: {_fmt_eur(basis_v)} ({unit_lbl}) | Jede Variable wird einzeln im angegebenen Intervall variiert",
-        x_title=f"Veränderung gegenüber aktuellem Basisszenario (Euro, {unit_lbl})",
+        title_sub=title_sub,
+        x_title=x_title,
         y_title="",
-        height=580, bottom_margin=145, legend_y=-0.22,
+        height=fig_height, bottom_margin=140, legend_y=legend_y,
     )
-    layout["barmode"] = "relative"
+    layout["barmode"] = "overlay"
     layout["hovermode"] = "closest"
-    layout["margin"]["l"] = 275
+    layout["margin"]["l"] = 295
     layout["margin"]["r"] = 55
     layout["xaxis"]["tickformat"] = "+,.0f"
     layout["xaxis"]["ticksuffix"] = " Euro"
-    layout["xaxis"]["range"] = [min_x - span_x * 0.30, max_x + span_x * 0.30]
+    layout["xaxis"]["range"] = [min_x - span_x * 0.34, max_x + span_x * 0.34]
     layout["yaxis"]["tickformat"] = ""
     fig.update_layout(**layout)
     return fig
@@ -3133,79 +3345,6 @@ def plot_strategie_verteilung_vergleich_plotly(
     layout["xaxis"]["ticksuffix"] = " Euro"
     layout["yaxis"]["tickformat"] = ""
     fig.update_layout(**layout)
-    return fig
-
-
-def plot_heatmap_duo_plotly(
-    df_hyb: pd.DataFrame, df_av: pd.DataFrame, df_gew: pd.DataFrame, unit_label: str
-) -> go.Figure:
-    vmin = min(-10.0, float(df_av.to_numpy().min()), float(df_hyb.to_numpy().min()))
-    vmax = max(10.0, float(df_av.to_numpy().max()), float(df_hyb.to_numpy().max()))
-    z_lim = max(abs(vmin), abs(vmax))
-
-    fig = make_subplots(
-        rows=1, cols=2,
-        shared_yaxes=True,
-        horizontal_spacing=0.11,
-        subplot_titles=(
-            f"<b>Hybrid minus Freies ETF-Depot</b><br><span style='font-size:11.5px;color:#94A3B8'>Unterschied in Tausend Euro ({unit_label})</span>",
-            f"<b>Altersvorsorgedepot komplett minus Freies ETF-Depot</b><br><span style='font-size:11.5px;color:#94A3B8'>Unterschied in Tausend Euro ({unit_label})</span>",
-        ),
-    )
-
-    colorscale = [
-        [0.0, "#991B1B"],
-        [0.25, "#B91C1C"],
-        [0.44, "#451A1A"],
-        [0.50, "#1E293B"],
-        [0.56, "#134E4A"],
-        [0.75, "#0F766E"],
-        [1.0, "#047857"],
-    ]
-
-    for col_idx, mat in [(1, df_hyb), (2, df_av)]:
-        vals = mat.to_numpy()
-        text_vals = [[f"{v:+.0f}" for v in row] for row in vals]
-        custom_gew = df_gew.to_numpy()
-        fig.add_trace(
-            go.Heatmap(
-                z=vals, x=list(mat.columns), y=list(mat.index),
-                text=text_vals, texttemplate="%{text}",
-                textfont=dict(size=11, color="#F8FAFC"),
-                customdata=custom_gew, colorscale=colorscale,
-                zmid=0.0, zmin=-z_lim, zmax=z_lim,
-                showscale=(col_idx == 2),
-                colorbar=dict(
-                    title=dict(text=f"Vorteil in Tausend Euro<br>({unit_label})", side="right", font=dict(color="#CBD5E1")),
-                    ticksuffix=" T Euro", tickfont=dict(color="#CBD5E1"),
-                    thickness=16, len=0.92,
-                ) if col_idx == 2 else None,
-                xgap=2, ygap=2,
-                hovertemplate=(
-                    "Depotgebühr: %{x}<br>"
-                    "Ruhestands-Steuersatz: %{y}<br>"
-                    "Unterschied zu freiem ETF-Depot: %{z:+.1f} Tausend Euro<br>"
-                    "Bestes Modell in dieser Zelle: %{customdata}<extra></extra>"
-                ),
-            ),
-            row=1, col=col_idx,
-        )
-
-    fig.update_layout(
-        template="plotly_dark", separators=",.", paper_bgcolor="#111827", plot_bgcolor="#0F172A",
-        font=dict(family="Inter, Segoe UI, sans-serif", size=12, color="#E2E8F0"),
-        hoverlabel=dict(bgcolor="#1E293B", bordercolor="#475569", font=dict(size=12, color="#F8FAFC")),
-        height=540, margin=dict(l=82, r=60, t=92, b=82),
-    )
-    for ann in fig.layout.annotations:
-        ann.yshift = 12
-        ann.font.size = 13
-        ann.font.color = "#F8FAFC"
-
-    fig.update_xaxes(title_text="Jährliche Depotgebühr<br>Altersvorsorgedepot", title_standoff=10, row=1, col=1)
-    fig.update_xaxes(title_text="Jährliche Depotgebühr<br>Altersvorsorgedepot", title_standoff=10, row=1, col=2)
-    fig.update_yaxes(title_text="Persönlicher Steuersatz<br>im Ruhestand", autorange="reversed", row=1, col=1)
-    fig.update_yaxes(autorange="reversed", row=1, col=2)
     return fig
 
 
@@ -4115,11 +4254,17 @@ def main() -> None:
     def _c_load_path(pf: str, sh: str, sk: float, div: float, sp: bool):
         return lade_historische_kurse(pf, pf, sh, sk, div, sp)
 
-    @st.cache_data(show_spinner="Berechne deterministischen Vergleich, Tornado und Sensitivitätsmatrix...")
+    @st.cache_data(show_spinner="Berechne deterministischen Basisverlauf...")
     def _c_det(r_pa: float, aj: int, ej: int, sb: float, ze: float, ra: int, m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten, _v: str = CACHE_VERSION):
-        geb_grid = [0.000, 0.001, 0.002, 0.003, 0.004, 0.005, 0.006, 0.007, 0.008]
-        st_grid = [0.20, 0.24, 0.28, 0.32, 0.36, 0.40, 0.42]
-        return berechne_deterministisch_und_sensitivitaet(r_pa, aj, ej, sb, ze, ra, m, st_p, k_p, geb_grid, st_grid)
+        return berechne_deterministischen_basisverlauf(r_pa, aj, ej, sb, ze, ra, m, st_p, k_p)
+
+    @st.cache_data(show_spinner="Berechne Tornado-Einflussanalyse...")
+    def _c_tornado(
+        r_pa: float, aj: int, ej: int, sb: float, ze: float, ra: int,
+        m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten,
+        prod_a: str, prod_b: Optional[str] = None, _v: str = CACHE_VERSION,
+    ):
+        return berechne_tornado_analyse(r_pa, aj, ej, sb, ze, ra, m, st_p, k_p, prod_a, prod_b)
 
     @st.cache_data(show_spinner="Berechne rollierende historische Zeitfenster...")
     def _c_roll(km: pd.Series, aj: int, ej: int, sm: int, sb: float, ze: float, ra: int, m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten, allo: PortfolioAllokation, _v: str = CACHE_VERSION):
@@ -4185,7 +4330,7 @@ def main() -> None:
         "Methodik und Limitationen",
     ])
 
-    det_res, det_jahre_x, df_hyb_r, df_av_r, df_hyb_n, df_av_n, df_gew_hm, df_tornado = _c_det(
+    det_res, det_jahre_x = _c_det(
         det_rendite_pct / 100.0, det_anspar_j, det_entn_j,
         float(start_budget_real), float(ziel_entnahme_real), int(boot_renten_alter),
         makro, steuer, kosten,
@@ -4275,43 +4420,84 @@ def main() -> None:
             })
         st.dataframe(pd.DataFrame(det_rows), use_container_width=True, hide_index=True)
 
-        st.header(f"4. Einfluss-Analyse nach Variablen (Tornado-Diagramm, {darstellung})")
+        st.header(f"4. Einfluss-Analyse für ein einzelnes Produkt (Tornado-Diagramm, {darstellung})")
         st.markdown(
             _step_html(
-                "So liest du das Tornado-Diagramm (inklusive Intervallgrenzen)",
-                "Jede der sechs wichtigsten Stellschrauben wird einzeln auf ihre <b>untere Intervallgrenze (blau)</b> "
-                "und ihre <b>obere Intervallgrenze (petrol)</b> gesetzt, während alle anderen Parameter auf deinem "
-                "aktuellen Basiswert bleiben. Sowohl auf der linken Achse als auch direkt an den Balkenenden steht "
-                "das genaue Test-Intervall sowie die daraus resultierende Veränderung in Euro.",
+                "Gesamtauszahlungen plus Endvermögen nach Produkt und Stellschraube",
+                "Wähle ein beliebiges Produkt aus allen fünf Modellen. Die getesteten Parameter passen sich "
+                "automatisch an die Kosten- und Steuerstruktur dieses Produkts an. Jede Variable wird einzeln auf ihre "
+                "<b>untere Intervallgrenze (blau)</b> und <b>obere Intervallgrenze (petrol)</b> gesetzt, während alle "
+                "übrigen Parameter auf deinem aktuellen Basiswert bleiben.",
             ),
             unsafe_allow_html=True,
         )
-        tornado_ziel = st.radio(
-            "Zielgröße der Einfluss-Analyse",
-            ["Vorteil Hybrid gegenüber freiem ETF-Depot", "Gesamtauszahlungen plus Endvermögen (Hybrid-Modell)"],
-            horizontal=True,
+        tornado_single_prod = st.selectbox(
+            "Produkt für die Einzel-Einfluss-Analyse wählen",
+            STRATEGIEN_REIHENFOLGE,
+            index=0,
+            key="det_tornado_single_prod",
+        )
+        df_tornado_single = _c_tornado(
+            det_rendite_pct / 100.0, det_anspar_j, det_entn_j,
+            float(start_budget_real), float(ziel_entnahme_real), int(boot_renten_alter),
+            makro, steuer, kosten,
+            prod_a=tornado_single_prod, prod_b=None,
         )
         st.plotly_chart(
-            plot_tornado_einfluss_plotly(df_tornado, tornado_ziel, is_real),
+            plot_tornado_einfluss_plotly(df_tornado_single, tornado_single_prod, is_real, produkt_b=None),
             use_container_width=True, config=PLOTLY_CONFIG, theme=None,
         )
 
-        st.header(f"5. Zweidimensionale Sensitivitätsmatrix ({darstellung})")
+        st.header(f"5. Direkter Produktvergleich nach Variablen (Tornado-Diagramm, {darstellung})")
         st.markdown(
             _step_html(
-                "Lesehilfe für die Sensitivitätsmatrix",
-                f"Untersucht die Kombination aus jährlicher Depotgebühr des Altersvorsorgedepots und pauschalen "
-                f"Steuersätzen im Ruhestand bei {det_rendite_pct:.2f} Prozent fester Jahresrendite. "
-                f"<b>Grüne Zellen</b> bedeuten einen Vorteil gegenüber dem kostenlosen freien ETF-Depot, <b>rote Zellen</b> einen Nachteil.".replace(".", ","),
+                "Beliebige zwei Produkte direkt vergleichen (Produkt A minus Produkt B)",
+                "Wähle zwei beliebige Modelle aus. Das Diagramm zeigt, wie stark sich der Netto-Vorteil "
+                "(<b>Gesamtauszahlungen plus Endvermögen von Produkt A minus Produkt B</b>) verschiebt, wenn "
+                "einzelne Parameter verändert werden. <b>Ausschläge nach rechts (+)</b> stärken Produkt A gegenüber "
+                "Produkt B, <b>Ausschläge nach links (-)</b> stärken Produkt B. Die getesteten Stellschrauben passen "
+                "sich automatisch an beide gewählten Produkte an.",
             ),
             unsafe_allow_html=True,
         )
-        st.plotly_chart(
-            plot_heatmap_duo_plotly(df_hyb_r if is_real else df_hyb_n, df_av_r if is_real else df_av_n, df_gew_hm, unit_short),
-            use_container_width=True, config=PLOTLY_CONFIG, theme=None,
+        c_cmp1, c_cmp2 = st.columns(2)
+        cmp_prod_a = c_cmp1.selectbox(
+            "Produkt A (Referenz)",
+            STRATEGIEN_REIHENFOLGE,
+            index=0,
+            key="det_cmp_prod_a",
         )
-        with st.expander("Gewinner-Matrix je Parameter-Kombination anzeigen"):
-            st.dataframe(df_gew_hm, use_container_width=True)
+        cmp_prod_b = c_cmp2.selectbox(
+            "Produkt B (Vergleichsprodukt)",
+            STRATEGIEN_REIHENFOLGE,
+            index=1,
+            key="det_cmp_prod_b",
+        )
+
+        if cmp_prod_a == cmp_prod_b:
+            st.info("Bitte wähle zwei unterschiedliche Produkte für Produkt A und Produkt B aus, um die Einflussfaktoren auf ihren Vergleich darzustellen.")
+        else:
+            val_a_base = det_res[cmp_prod_a][g_key]
+            val_b_base = det_res[cmp_prod_b][g_key]
+            diff_ab = val_a_base - val_b_base
+            fuehrend = cmp_prod_a if diff_ab >= 0 else cmp_prod_b
+            diff_ab_str = f"{diff_ab:+,.0f} Euro".replace(",", ".")
+            st.markdown(
+                f'<div class="info-panel"><b>Aktueller Basis-Vergleich ({darstellung}):</b> '
+                f'<b>{cmp_prod_a}</b> ({_fmt_eur(val_a_base)}) minus <b>{cmp_prod_b}</b> ({_fmt_eur(val_b_base)}) '
+                f'= <b>{diff_ab_str}</b> (aktuell vorn: <b>{fuehrend}</b>).</div>',
+                unsafe_allow_html=True,
+            )
+            df_tornado_cmp = _c_tornado(
+                det_rendite_pct / 100.0, det_anspar_j, det_entn_j,
+                float(start_budget_real), float(ziel_entnahme_real), int(boot_renten_alter),
+                makro, steuer, kosten,
+                prod_a=cmp_prod_a, prod_b=cmp_prod_b,
+            )
+            st.plotly_chart(
+                plot_tornado_einfluss_plotly(df_tornado_cmp, cmp_prod_a, is_real, produkt_b=cmp_prod_b),
+                use_container_width=True, config=PLOTLY_CONFIG, theme=None,
+            )
 
     # =========================================================================
     # REITER 2: METHODE A – ROLLIERENDE STARTMONATE
