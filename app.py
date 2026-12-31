@@ -19,6 +19,7 @@ import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_EXCEL = BASE_DIR / "msci_world_timeseries.xlsx"
+CACHE_VERSION = "v8_harf22"
 
 # Gesetzliche Ertragsanteilstabelle (§ 22 Nr. 1 Satz 3 Buchst. a Doppelbuchst. bb EStG)
 ERTRAGSANTEIL_TABELLE: Dict[int, float] = {
@@ -524,12 +525,18 @@ class ProduktKosten:
     s3_netto_gamma_pa: float = 0.0020
     s3_netto_stueckkosten_pa: float = 36.0
     s3_netto_rentenfaktor_10k: float = 26.5
+    # HARF22 Bruttopolice (HDI CleverInvest Privatrente – Hauptversicherung)
     s3_brutto_alpha_quote: float = 0.025
     s3_brutto_alpha_monate: int = 60
-    s3_brutto_beta_quote: float = 0.05
-    s3_brutto_gamma_pa: float = 0.0020
-    s3_brutto_stueckkosten_pa: float = 36.0
-    s3_brutto_rentenfaktor_10k: float = 23.0
+    s3_brutto_alpha_auf_dynamik: bool = True
+    s3_brutto_beta_quote: float = 0.110
+    s3_brutto_stueckkosten_pa: float = 0.0
+    s3_brutto_gamma_pa: float = 0.00156
+    s3_brutto_gamma_auszahl_pa: float = 0.0000
+    s3_brutto_auszahlkosten_quote: float = 0.015
+    s3_brutto_ter_override_aktiv: bool = False
+    s3_brutto_ter_pa: float = 0.0004
+    s3_brutto_rentenfaktor_10k: float = 21.0
     av_rentenfaktor_10k: float = 25.0
 
 
@@ -1138,25 +1145,39 @@ class FastMantelKonto:
     def eff_steuersatz(self, nav_kurs: float, est_satz: float) -> float:
         return self.stpfl_anteil_quote(nav_kurs) * est_satz
 
-    def netto_liquidationswert(self, nav_kurs: float, est_satz: float) -> float:
-        return (self.anteile * nav_kurs) * (1.0 - self.eff_steuersatz(nav_kurs, est_satz))
+    def netto_liquidationswert(self, nav_kurs: float, est_satz: float, auszahlkosten_quote: float = 0.0) -> float:
+        c = max(0.0, min(0.5, auszahlkosten_quote))
+        return (self.anteile * nav_kurs) * (1.0 - c) * (1.0 - self.eff_steuersatz(nav_kurs, est_satz))
 
-    def entnehme_netto(self, ziel_netto: float, nav_kurs: float, est_satz: float) -> Tuple[float, float, float]:
+    def entnehme_netto(
+        self, ziel_netto: float, nav_kurs: float, est_satz: float, auszahlkosten_quote: float = 0.0
+    ) -> Tuple[float, float, float, float]:
+        """Liefert (erhalten_netto, gezahlte_steuer, stpfl_einkommen_nom, auszahlkosten_gebuehr)."""
         wert = self.anteile * nav_kurs
         if ziel_netto <= 0.0 or wert <= 0.0:
-            return 0.0, 0.0, 0.0
+            return 0.0, 0.0, 0.0, 0.0
         stpfl_q = self.stpfl_anteil_quote(nav_kurs)
         tau = stpfl_q * est_satz
-        avail = wert * (1.0 - tau)
+        c = max(0.0, min(0.5, auszahlkosten_quote))
+        netto_faktor = (1.0 - c) * (1.0 - tau)
+        avail = wert * netto_faktor
         if avail <= ziel_netto:
+            fee = wert * c
+            brutto_nach_kosten = wert - fee
+            tax = brutto_nach_kosten * tau
+            stpfl = brutto_nach_kosten * stpfl_q
             self.anteile = 0.0
             self.kostenbasis = 0.0
-            return avail, wert - avail, wert * stpfl_q
-        brutto_entn = ziel_netto / (1.0 - tau)
-        frac = min(1.0, brutto_entn / wert)
+            return avail, tax, stpfl, fee
+        brutto_fonds = ziel_netto / netto_faktor
+        frac = min(1.0, brutto_fonds / wert)
         self.anteile *= (1.0 - frac)
         self.kostenbasis *= (1.0 - frac)
-        return ziel_netto, brutto_entn - ziel_netto, brutto_entn * stpfl_q
+        fee = brutto_fonds * c
+        brutto_nach_kosten = brutto_fonds - fee
+        tax = brutto_nach_kosten * tau
+        stpfl = brutto_nach_kosten * stpfl_q
+        return ziel_netto, tax, stpfl, fee
 
 
 def _baue_mantel_mischindex(
@@ -1165,11 +1186,20 @@ def _baue_mantel_mischindex(
     ter_pa: float,
     mantel_gebuehr_pa: float,
     m_tg_zins_arr: np.ndarray,
+    mantel_gebuehr_auszahl_pa: Optional[float] = None,
+    n_anspar_monate: Optional[int] = None,
 ) -> np.ndarray:
     n_total_m = len(m_preise) - 1
     m_eq_ret = (m_preise[1:] / m_preise[:-1]) * ((1.0 - ter_pa) ** (1.0 / 12.0)) - 1.0
     port_ret = w_monat * m_eq_ret + (1.0 - w_monat) * m_tg_zins_arr
-    mantel_drag = (1.0 - mantel_gebuehr_pa) ** (1.0 / 12.0)
+    if mantel_gebuehr_auszahl_pa is None or n_anspar_monate is None:
+        mantel_drag = (1.0 - mantel_gebuehr_pa) ** (1.0 / 12.0)
+    else:
+        drag_ein = (1.0 - mantel_gebuehr_pa) ** (1.0 / 12.0)
+        drag_aus = (1.0 - mantel_gebuehr_auszahl_pa) ** (1.0 / 12.0)
+        mantel_drag = np.full(n_total_m, drag_ein, dtype=float)
+        if n_anspar_monate < n_total_m:
+            mantel_drag[n_anspar_monate:] = drag_aus
     faktoren = np.maximum(1e-6, (1.0 + port_ret) * mantel_drag)
 
     nav = np.empty(n_total_m + 1, dtype=float)
@@ -1215,7 +1245,16 @@ def simuliere_pfad(
     nav_etf = m_preise_eff * ((1.0 - kosten.ter_pa - kosten.etf_depotgebuehr_pa) ** jahre_arr)
     nav_av = _baue_mantel_mischindex(m_preise_eff, w_monat_standard, kosten.ter_pa, kosten.av_depotgebuehr_pa, m_tg_zins_arr)
     nav_s3_n = _baue_mantel_mischindex(m_preise_eff, w_monat_vers, kosten.ter_pa, kosten.s3_netto_gamma_pa, m_tg_zins_arr)
-    nav_s3_b = _baue_mantel_mischindex(m_preise_eff, w_monat_vers, kosten.ter_pa, kosten.s3_brutto_gamma_pa, m_tg_zins_arr)
+    ter_s3_b = kosten.s3_brutto_ter_pa if kosten.s3_brutto_ter_override_aktiv else kosten.ter_pa
+    nav_s3_b = _baue_mantel_mischindex(
+        m_preise_eff,
+        w_monat_vers,
+        ter_s3_b,
+        kosten.s3_brutto_gamma_pa,
+        m_tg_zins_arr,
+        mantel_gebuehr_auszahl_pa=kosten.s3_brutto_gamma_auszahl_pa,
+        n_anspar_monate=n_anspar_monate,
+    )
 
     etf_y_start: Dict[int, float] = {}
     etf_y_end: Dict[int, float] = {}
@@ -1235,9 +1274,22 @@ def simuliere_pfad(
     else:
         ziele_nom = ziel_entnahme_real * ((1.0 + makro.dynamik_entnahme_pa) ** jahre_arr[n_anspar_monate:n_total_m])
 
-    planned_sum = float(np.sum(budgets_nom))
+    # Realistischer Abschlusskosten-Zeitplan fuer HARF22 (§ 4 DeckRV):
+    # - Grundbeitragssumme (Startbeitrag * Laufzeit) ueber die ersten alpha_monate (z. B. 60 Monate)
+    # - Bei aktivierten Dynamik-Abschlusskosten erzeugt jede Beitragserhoehung eine eigene Tranche ab Erhoehungsmonat
+    brutto_alpha_sched = np.zeros(n_anspar_monate, dtype=float)
     alpha_monate = min(kosten.s3_brutto_alpha_monate, n_anspar_monate)
-    alpha_pm = (planned_sum * kosten.s3_brutto_alpha_quote) / alpha_monate if alpha_monate > 0 else 0.0
+    if alpha_monate > 0 and kosten.s3_brutto_alpha_quote > 0.0 and n_anspar_monate > 0:
+        init_sum = float(budgets_nom[0]) * n_anspar_monate
+        brutto_alpha_sched[:alpha_monate] += (init_sum * kosten.s3_brutto_alpha_quote) / alpha_monate
+        if kosten.s3_brutto_alpha_auf_dynamik:
+            for idx_b in range(1, n_anspar_monate):
+                delta_b = float(budgets_nom[idx_b] - budgets_nom[idx_b - 1])
+                if delta_b > 1e-9:
+                    rem_m = n_anspar_monate - idx_b
+                    spread_m = min(kosten.s3_brutto_alpha_monate, rem_m)
+                    if spread_m > 0:
+                        brutto_alpha_sched[idx_b : idx_b + spread_m] += (delta_b * rem_m * kosten.s3_brutto_alpha_quote) / spread_m
 
     foerder_lims = 150.0 * ((1.0 + makro.dynamik_foerdergrenze_pa) ** jahre_arr[:n_anspar_monate])
     zulage_maxs = 45.0 * ((1.0 + makro.dynamik_foerdergrenze_pa) ** jahre_arr[:n_anspar_monate])
@@ -1250,18 +1302,18 @@ def simuliere_pfad(
     reform_m_idx = steuer.steuerreform_ab_jahr * 12 if steuer.steuerreform_aktiv else 10**9
 
     configs = [
-        ("Hybrid (Altersvorsorgedepot und ETF)", "hybrid", nav_av, nav_etf, None, 0.0, 0.0, 0.0),
-        ("Freies ETF-Depot", "etf", nav_etf, nav_etf, None, 0.0, 0.0, 0.0),
-        ("Altersvorsorgedepot komplett", "av", nav_av, nav_av, kosten.av_rentenfaktor_10k, 0.0, 0.0, 0.0),
-        ("Schicht 3 Nettopolice", "netto_s3", nav_s3_n, nav_s3_n, kosten.s3_netto_rentenfaktor_10k, 0.0, 0.0, kosten.s3_netto_stueckkosten_pa),
-        ("HARF22 Bruttopolice", "brutto_s3", nav_s3_b, nav_s3_b, kosten.s3_brutto_rentenfaktor_10k, alpha_pm, kosten.s3_brutto_beta_quote, kosten.s3_brutto_stueckkosten_pa),
+        ("Hybrid (Altersvorsorgedepot und ETF)", "hybrid", nav_av, nav_etf, None, None, 0.0, 0.0, 0.0),
+        ("Freies ETF-Depot", "etf", nav_etf, nav_etf, None, None, 0.0, 0.0, 0.0),
+        ("Altersvorsorgedepot komplett", "av", nav_av, nav_av, kosten.av_rentenfaktor_10k, None, 0.0, 0.0, 0.0),
+        ("Schicht 3 Nettopolice", "netto_s3", nav_s3_n, nav_s3_n, kosten.s3_netto_rentenfaktor_10k, None, 0.0, kosten.s3_netto_stueckkosten_pa, 0.0),
+        ("HARF22 Bruttopolice", "brutto_s3", nav_s3_b, nav_s3_b, kosten.s3_brutto_rentenfaktor_10k, brutto_alpha_sched, kosten.s3_brutto_beta_quote, kosten.s3_brutto_stueckkosten_pa, kosten.s3_brutto_auszahlkosten_quote),
     ]
     if strategien_filter is not None:
         filter_set = set(strategien_filter)
         configs = [c for c in configs if c[0] in filter_set]
 
     out: Dict[str, Dict] = {}
-    for name, mode, p1, p2, rf_10k, a_pm, b_q, stueck_pa in configs:
+    for name, mode, p1, p2, rf_10k, a_sched, b_q, stueck_pa, auszahl_q in configs:
         etf_k = FastFifoEtfKonto(steuer) if mode in ("etf", "hybrid") else None
         av_g = FastMantelKonto("av_gefoerdert", steuer) if mode in ("av", "hybrid") else None
         av_u = FastMantelKonto("av_ungefoerdert", steuer) if mode == "av" else None
@@ -1409,7 +1461,8 @@ def simuliere_pfad(
                     else:
                         av_u.kaufe(rest, rest, k1)
             else:
-                abz = budget * b_q + (a_pm if i < alpha_monate else 0.0)
+                a_now = float(a_sched[i]) if a_sched is not None else 0.0
+                abz = budget * b_q + a_now
                 netto_in = max(0.0, budget - abz)
                 cum_dir_kosten_nom += budget - netto_in
                 cum_dir_kosten_real += (budget - netto_in) / inf
@@ -1520,7 +1573,7 @@ def simuliere_pfad(
             v_etf = etf_k.netto_liquidationswert(k2, abg_now, True) if (etf_k and etf_k.brutto_wert(k2) > 1e-6) else 0.0
             v_avg = av_g.netto_liquidationswert(k1, est_now) if (av_g and av_g.anteile > 1e-12) else 0.0
             v_avu = av_u.netto_liquidationswert(k1, est_now) if (av_u and av_u.anteile > 1e-12) else 0.0
-            v_s3 = s3_k.netto_liquidationswert(k1, est_now) if (s3_k and s3_k.anteile > 1e-12) else 0.0
+            v_s3 = s3_k.netto_liquidationswert(k1, est_now, auszahlkosten_quote=auszahl_q) if (s3_k and s3_k.anteile > 1e-12) else 0.0
             avail = v_etf + v_avg + v_avu + v_s3
 
             if avail <= 1e-6:
@@ -1533,31 +1586,38 @@ def simuliere_pfad(
                 inv_avail = eff_z / avail
                 got_sum = 0.0
                 tax_sum = 0.0
+                fee_sum = 0.0
                 stpfl_mon_nom = 0.0
                 if v_etf > 0.0:
                     g, tx = etf_k.entnehme_portfolio_netto(v_etf * inv_avail, k2, w_aus, abg_now)
                     got_sum += g
                     tax_sum += tx
                 if v_avg > 0.0:
-                    g, tx, sp = av_g.entnehme_netto(v_avg * inv_avail, k1, est_now)
+                    g, tx, sp, fe = av_g.entnehme_netto(v_avg * inv_avail, k1, est_now)
                     got_sum += g
                     tax_sum += tx
+                    fee_sum += fe
                     stpfl_mon_nom += sp
                 if v_avu > 0.0:
-                    g, tx, sp = av_u.entnehme_netto(v_avu * inv_avail, k1, est_now)
+                    g, tx, sp, fe = av_u.entnehme_netto(v_avu * inv_avail, k1, est_now)
                     got_sum += g
                     tax_sum += tx
+                    fee_sum += fe
                     stpfl_mon_nom += sp
                 if v_s3 > 0.0:
-                    g, tx, sp = s3_k.entnehme_netto(v_s3 * inv_avail, k1, est_now)
+                    g, tx, sp, fe = s3_k.entnehme_netto(v_s3 * inv_avail, k1, est_now, auszahlkosten_quote=auszahl_q)
                     got_sum += g
                     tax_sum += tx
+                    fee_sum += fe
                     stpfl_mon_nom += sp
                 jahres_stpfl_est_real += stpfl_mon_nom / inf
                 tot_entn_nom += got_sum
                 tot_entn_real += got_sum / inf
                 cum_entn_steuer_nom += tax_sum
                 cum_entn_steuer_real += tax_sum / inf
+                if fee_sum > 0.0:
+                    cum_dir_kosten_nom += fee_sum
+                    cum_dir_kosten_real += fee_sum / inf
 
             if record_monthly_full:
                 b_v, n_v = _snapshot(i)
@@ -2477,7 +2537,7 @@ def plot_vermoegens_und_abzugszerlegung_plotly(det_res: Dict[str, Dict], is_real
     fig.add_trace(go.Bar(y=order, x=rest, orientation="h", name="Netto-Restkapital am Ende",
                          marker_color="#14B8A6", hovertemplate="%{x:,.0f} Euro"), row=1, col=1)
 
-    fig.add_trace(go.Bar(y=order, x=dir_k, orientation="h", name="Direkte Kosten (Abschluss, Beitrag, Stück)",
+    fig.add_trace(go.Bar(y=order, x=dir_k, orientation="h", name="Direkte Kosten (Abschluss, Beitrag, Stück, Auszahlung)",
                          marker_color="#FB7185", hovertemplate="%{x:,.0f} Euro"), row=1, col=2)
     fig.add_trace(go.Bar(y=order, x=vap_s, orientation="h", name="Laufende Steuern (Vorabpauschale und Zinsen)",
                          marker_color="#A78BFA", hovertemplate="%{x:,.0f} Euro"), row=1, col=2)
@@ -3061,26 +3121,42 @@ def render_produkt_detailseite(
 
     else:
         eff_s3_tax = (1.0 - steuer.teilfreistellung_schicht3) * steuer.halbeinkuenfte_faktor * est_eff_alt * 100.0
-        st.markdown("### 1. Grundidee, Umschichtung und Steuerlogik")
+        ter_h_eff = kosten.s3_brutto_ter_pa if kosten.s3_brutto_ter_override_aktiv else kosten.ter_pa
+        dyn_alpha_txt = (
+            "inklusive anteiliger Abschlusskosten auf jede Beitragsdynamik (jeweils über bis zu "
+            f"{kosten.s3_brutto_alpha_monate} Monate verteilt)"
+            if kosten.s3_brutto_alpha_auf_dynamik
+            else "ohne zusätzliche Abschlusskosten auf künftige Dynamik-Erhöhungen"
+        )
+        st.markdown("### 1. Grundidee, Vertrags-Kostenstruktur (HDI CleverInvest HARF22) und Steuerlogik")
         st.markdown(
             _step_html(
-                "Provisions-Mantel (Alpha, Beta, Gamma) und Ablaufmanagement",
-                f"Abschlusskosten von <b>{kosten.s3_brutto_alpha_quote * 100:.2f} Prozent</b> der Beitragssumme werden über "
-                f"die ersten {kosten.s3_brutto_alpha_monate} Monate abgezogen; hinzu kommen <b>{kosten.s3_brutto_beta_quote * 100:.1f} Prozent</b> "
-                f"Beitragskosten, <b>{kosten.s3_brutto_gamma_pa * 100:.2f} Prozent</b> Guthabenkosten und "
-                f"<b>{kosten.s3_brutto_stueckkosten_pa:,.0f} Euro</b> Stückkosten. Bei aktiviertem Ablaufmanagement läuft "
-                f"der Gleitpfad ({plan_txt}) steuerfrei. Steuerlich greifen aktuell rund <b>{eff_s3_tax:.2f} Prozent auf den Gewinn</b> "
+                "Provisions-Mantel (Alpha, Beta, Gamma, Rentenbezugskosten) und Ablaufmanagement",
+                f"<b>Ansparphase:</b> Abschlusskosten von <b>{kosten.s3_brutto_alpha_quote * 100:.2f} Prozent</b> der "
+                f"Beitragssumme (verteilt auf {kosten.s3_brutto_alpha_monate} Monate, {dyn_alpha_txt}), laufende "
+                f"Beitrags-/Verwaltungskosten von <b>{kosten.s3_brutto_beta_quote * 100:.2f} Prozent</b>, "
+                f"<b>{kosten.s3_brutto_stueckkosten_pa:,.0f} Euro</b> separate Stückkosten pro Jahr sowie "
+                f"guthabenabhängige Kosten von <b>{kosten.s3_brutto_gamma_pa * 100:.3f} Prozent p.a.</b> "
+                f"(HDI-Vertrag: 0,013 %/Monat = 0,156 % p.a. bis Rentenbeginn) zuzüglich <b>{ter_h_eff * 100:.2f} Prozent</b> "
+                f"ETF-Fondskosten.<br>"
+                f"<b>Auszahlphase:</b> Guthabenkosten ab Rentenbeginn <b>{kosten.s3_brutto_gamma_auszahl_pa * 100:.2f} Prozent p.a.</b> "
+                f"sowie laufende Kosten ab Rentenbeginn von <b>{kosten.s3_brutto_auszahlkosten_quote * 100:.2f} Prozent</b> "
+                f"auf jede Auszahlung (im garantierten HDI-Rentenfaktor von {kosten.s3_brutto_rentenfaktor_10k:.2f} Euro je "
+                f"10.000 Euro bereits einkalkuliert).<br>"
+                f"<b>Steuer und Gleitpfad:</b> Bei aktiviertem Ablaufmanagement läuft der Gleitpfad ({plan_txt}) steuerfrei. "
+                f"Nach der 12/62-Regel greifen aktuell rund <b>{eff_s3_tax:.2f} Prozent Steuer auf den Gewinn</b> "
                 f"oberhalb der eingezahlten Bruttobeiträge.".replace(",", "."),
             ),
             unsafe_allow_html=True,
         )
         st.markdown("### 2. Abweichungen zur Realität")
         render_doc_table(
-            ["Aspekt", "Abbildung im Modell", "Realität in Deutschland", "Verzerrungsrichtung"],
+            ["Aspekt", "Abbildung im Modell", "Realität laut HDI-Vertragsunterlagen (HARF22)", "Verzerrungsrichtung"],
             [
-                ("Dynamik-Abschlusskosten", "Alpha wird einmalig auf die ersten 60 Monate verteilt.", "Reale Bruttopolicen berechnen bei jeder jährlichen Beitragsdynamik oft erneut Abschlusskosten auf den Erhöhungsbetrag.", "Noch etwas zu optimistisch"),
-                ("Individuelle Tarifkonditionen", "Typische Näherungswerte voreingestellt.", "Verbindlich ist ausschließlich das individuelle Produktinformationsblatt (alle Kostensätze sind im Seitenmenü anpassbar).", "Individuell konfigurierbar"),
-                ("Vorzeitige Kündigung", "Vertrag wird durchgehend bis Rentenbeginn gehalten.", "Bei Kündigung in den ersten 5 bis 10 Jahren entstehen durch die vorab einbehaltenen Abschlusskosten oft hohe Rückkaufswert-Verluste.", "Storno-Risiko nicht abgebildet"),
+                ("Vorzeitige Kündigung und Stornoabzug", "Vertrag wird durchgehend bis Rentenbeginn gehalten.", "Bei Kündigung vor der Ablaufphase (Alter 62 und 12 Jahre Laufzeit) zieht HDI zusätzlich einen Stornoabzug von 98 Euro ab; danach 0 Euro.", "Storno-Risiko nicht abgebildet"),
+                ("Sonderzuzahlungen", "Nur laufende monatliche Sparraten inklusive Dynamik modelliert.", "Auf außerplanmäßige Zuzahlungen bis Rentenbeginn erhebt HDI 5,00 Prozent Abschluss- plus 1,00 Prozent Verwaltungskosten.", "Nur bei Zuzahlungen relevant"),
+                ("Optionale BUZ-Beitragsbefreiung", "Ausgeklammert, um reine Altersvorsorge fair zu vergleichen.", "Im HDI-Musterangebot war eine BU-Beitragsbefreiung (5,42 Euro/Monat) eingeschlossen, deren Beiträge und Kosten separat kalkuliert werden.", "Bewusst separiert"),
+                ("Flexibler fondsgebundener Rentenbezug", "Entnahmeplan mit 12/62-Besteuerung; Leibrente mit eingestelltem Rentenfaktor.", "Bei 50 % Anlage im Rentenbezugsfonds (0,47–0,62 % Fondskosten) halbiert sich der garantierte Rentenfaktor auf 10,50 Euro; solange Fondsvermögen besteht, greift die 12/62-Regel statt des Ertragsanteils.", "Konfigurierbar über Rentenfaktor & Gamma"),
             ],
             col_widths=col_w,
         )
@@ -3182,20 +3258,60 @@ def main() -> None:
         erstattung_mon = st.selectbox("Monat der Steuererstattung im Folgejahr", list(range(1, 13)), index=6)
 
     with st.sidebar.expander("6. Produktkosten und Rentenfaktoren", expanded=False):
-        ter_pct = st.slider("Jährliche Fondskosten ETF (Prozent)", 0.0, 1.0, 0.20, 0.05)
+        st.markdown("**Allgemeine ETF- und Depotkosten**")
+        ter_pct = st.slider("Jährliche Fondskosten ETF (Prozent)", 0.0, 1.0, 0.20, 0.01, format="%.2f")
         av_geb_pct = st.slider("Jährliche Depotgebühr Altersvorsorgedepot (Prozent)", 0.0, 1.2, 0.30, 0.05)
+        av_rf = st.slider("Altersvorsorgedepot Rentenfaktor je 10.000 Euro", 15.0, 38.0, 25.0, 0.5)
         etf_geb_pct = st.slider("Jährliche Depotgebühr freies ETF-Depot (Prozent)", 0.0, 0.8, 0.00, 0.05)
         etf_ord_pct = st.slider("Ordergebühr im freien ETF-Depot (Prozent)", 0.0, 2.0, 0.00, 0.10)
+        st.markdown("---")
+        st.markdown("**Schicht 3 Nettopolice**")
         s3_n_gamma_pct = st.slider("Nettopolice laufende Guthabenkosten (Prozent)", 0.0, 1.0, 0.20, 0.05)
         s3_n_stueck = st.slider("Nettopolice jährliche Stückkosten (Euro)", 0, 150, 36, 6)
         s3_n_rf = st.slider("Nettopolice Rentenfaktor je 10.000 Euro", 15.0, 38.0, 26.5, 0.5)
-        s3_b_alpha_pct = st.slider("HARF22 Abschlusskosten (Prozent)", 0.0, 6.0, 2.5, 0.25)
+        st.markdown("---")
+        st.markdown("**HARF22 Bruttopolice (HDI CleverInvest – Hauptversicherung)**")
+        s3_b_alpha_pct = st.slider(
+            "HARF22 Abschlusskosten Alpha (Prozent der Beitragssumme)", 0.0, 6.0, 2.50, 0.10, format="%.2f",
+            help="HDI CleverInvest: 2,50 % der Beitragssumme (§ 4 DeckRV).",
+        )
         s3_b_alpha_m = st.slider("HARF22 Verteilung der Abschlusskosten (Monate)", 12, 84, 60, 12)
-        s3_b_beta_pct = st.slider("HARF22 laufende Beitragskosten (Prozent)", 0.0, 14.0, 5.0, 0.5)
-        s3_b_gamma_pct = st.slider("HARF22 laufende Guthabenkosten (Prozent)", 0.0, 1.2, 0.20, 0.05)
-        s3_b_stueck = st.slider("HARF22 jährliche Stückkosten (Euro)", 0, 150, 36, 6)
-        s3_b_rf = st.slider("HARF22 Rentenfaktor je 10.000 Euro", 15.0, 38.0, 23.0, 0.5)
-        av_rf = st.slider("Altersvorsorgedepot Rentenfaktor je 10.000 Euro", 15.0, 38.0, 25.0, 0.5)
+        s3_b_alpha_dyn = st.checkbox(
+            "HARF22 Abschlusskosten auf jährliche Beitragsdynamik erheben", value=True,
+            help="Laut HDI-Vertrag fallen auf jede Dynamik-Erhöhung erneut Abschlusskosten an (verteilt über bis zu 60 Monate), statt die gesamte Zukunftssumme in den ersten 5 Jahren vorab abzuziehen.",
+        )
+        s3_b_beta_pct = st.slider(
+            "HARF22 laufende Beitragskosten Beta (Prozent)", 0.0, 16.0, 11.00, 0.10, format="%.2f",
+            help="HDI Hauptversicherung: 10,99 % p.a. (126,55 Euro/Jahr bei 95,94 Euro/Monat; gesamt inkl. BUZ 10,97 %) ohne separate Stückkosten.",
+        )
+        s3_b_stueck = st.slider(
+            "HARF22 jährliche Stückkosten (Euro)", 0, 150, 0, 6,
+            help="Bei HDI in den laufenden Verwaltungskosten (Beta) enthalten, daher standardmäßig 0 Euro. Für ein Split-Modell (z. B. 8,0 % Beta + 36 Euro) frei anpassbar.",
+        )
+        s3_b_gamma_pct = st.slider(
+            "HARF22 Guthabenkosten Ansparphase Gamma (Prozent p.a.)", 0.0, 1.2, 0.156, 0.002, format="%.3f",
+            help="HDI CleverInvest: monatlich 0,013 % des Fondsguthabens bis Rentenbeginn (= 0,156 % p.a.).",
+        )
+        s3_b_gamma_aus_pct = st.slider(
+            "HARF22 Guthabenkosten Auszahlphase Gamma (Prozent p.a.)", 0.0, 1.2, 0.000, 0.010, format="%.3f",
+            help="HDI erhebt die 0,013 %/Monat nur bis zum Rentenbeginn (danach 0,00 %). Bei verschobenem Rentenbeginn mit Fonds-Entnahmeplan kann hier z. B. 0,156 % gesetzt werden.",
+        )
+        s3_b_auszahl_pct = st.slider(
+            "HARF22 Kosten ab Rentenbeginn auf Auszahlungen (Prozent)", 0.0, 5.0, 1.50, 0.25, format="%.2f",
+            help="HDI CleverInvest: 1,50 % der laufenden Rentenzahlung ab Rentenbeginn (im garantierten Rentenfaktor für die Leibrente bereits eingerechnet).",
+        )
+        s3_b_ter_override = st.checkbox(
+            "HARF22 abweichende Fondskosten (TER) verwenden", value=False,
+            help="Standardmäßig nutzen alle Strategien denselben ETF-TER für einen fairen Vergleich. Aktivieren, um z. B. den Amundi Prime Global (0,04 % netto laut HDI-Angebot) oder teurere aktive Fonds (bis 2,50 %) isoliert zu testen.",
+        )
+        s3_b_ter_pct = st.slider(
+            "HARF22 eigene jährliche Fondskosten TER (Prozent)", 0.0, 2.50, 0.04, 0.01, format="%.2f",
+            disabled=not s3_b_ter_override,
+        )
+        s3_b_rf = st.slider(
+            "HARF22 Rentenfaktor je 10.000 Euro", 10.0, 45.0, 21.0, 0.5,
+            help="HDI Alter 67: 21,00 Euro garantiert (100 % Sicherungsvermögen; bei 50 % Rentenbezugsfonds 10,50 Euro). Nicht garantiert (Deklaration 2022): 24,71 Euro Volldynamik, 34,78 Euro Teildynamik, 40,90 Euro bei 50 % fondsgebunden.",
+        )
 
     with st.sidebar.expander("7. Datenquelle (Ursprungsdatei oder Upload)", expanded=False):
         upload_file = st.file_uploader("Eigene Kursdatei hochladen (optional)", type=["xlsx", "xls", "csv"])
@@ -3254,9 +3370,14 @@ def main() -> None:
         s3_netto_rentenfaktor_10k=float(s3_n_rf),
         s3_brutto_alpha_quote=s3_b_alpha_pct / 100.0,
         s3_brutto_alpha_monate=int(s3_b_alpha_m),
+        s3_brutto_alpha_auf_dynamik=bool(s3_b_alpha_dyn),
         s3_brutto_beta_quote=s3_b_beta_pct / 100.0,
-        s3_brutto_gamma_pa=s3_b_gamma_pct / 100.0,
         s3_brutto_stueckkosten_pa=float(s3_b_stueck),
+        s3_brutto_gamma_pa=s3_b_gamma_pct / 100.0,
+        s3_brutto_gamma_auszahl_pa=s3_b_gamma_aus_pct / 100.0,
+        s3_brutto_auszahlkosten_quote=s3_b_auszahl_pct / 100.0,
+        s3_brutto_ter_override_aktiv=bool(s3_b_ter_override),
+        s3_brutto_ter_pa=s3_b_ter_pct / 100.0,
         s3_brutto_rentenfaktor_10k=float(s3_b_rf),
         av_rentenfaktor_10k=float(av_rf),
     )
@@ -3266,17 +3387,17 @@ def main() -> None:
         return lade_historische_kurse(pf, pf, sh, sk, div, sp)
 
     @st.cache_data(show_spinner="Berechne deterministischen Vergleich, Tornado und Sensitivitätsmatrix...")
-    def _c_det(r_pa: float, aj: int, ej: int, sb: float, ze: float, ra: int, m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten):
+    def _c_det(r_pa: float, aj: int, ej: int, sb: float, ze: float, ra: int, m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten, _v: str = CACHE_VERSION):
         geb_grid = [0.000, 0.001, 0.002, 0.003, 0.004, 0.005, 0.006, 0.007, 0.008]
         st_grid = [0.20, 0.24, 0.28, 0.32, 0.36, 0.40, 0.42]
         return berechne_deterministisch_und_sensitivitaet(r_pa, aj, ej, sb, ze, ra, m, st_p, k_p, geb_grid, st_grid)
 
     @st.cache_data(show_spinner="Berechne rollierende historische Zeitfenster...")
-    def _c_roll(km: pd.Series, aj: int, ej: int, sm: int, sb: float, ze: float, ra: int, m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten, allo: PortfolioAllokation):
+    def _c_roll(km: pd.Series, aj: int, ej: int, sm: int, sb: float, ze: float, ra: int, m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten, allo: PortfolioAllokation, _v: str = CACHE_VERSION):
         return berechne_rollierende_analyse(km, aj, ej, sm, sb, ze, ra, m, st_p, k_p, allo)
 
     @st.cache_data(show_spinner="Berechne Block-Bootstrap-Pfade...")
-    def _c_boot(km: pd.Series, sa: int, ra: int, ea: int, npf: int, bm: int, sb: float, ze: float, m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten, allo: PortfolioAllokation, kal: BootstrapKalibrierung, sd: int):
+    def _c_boot(km: pd.Series, sa: int, ra: int, ea: int, npf: int, bm: int, sb: float, ze: float, m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten, allo: PortfolioAllokation, kal: BootstrapKalibrierung, sd: int, _v: str = CACHE_VERSION):
         return berechne_bootstrap_analyse(km, sa, ra, ea, npf, bm, sb, ze, m, st_p, k_p, allo, kal, sd)
 
     try:
