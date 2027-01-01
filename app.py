@@ -19,7 +19,7 @@ import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_EXCEL = BASE_DIR / "msci_world_timeseries.xlsx"
-CACHE_VERSION = "v10_tornado_all"
+CACHE_VERSION = "v11_boot_tax"
 
 # Gesetzliche Ertragsanteilstabelle (§ 22 Nr. 1 Satz 3 Buchst. a Doppelbuchst. bb EStG)
 ERTRAGSANTEIL_TABELLE: Dict[int, float] = {
@@ -545,6 +545,30 @@ CUSTOM_CSS = """
     .timeline-body b {
         color: #F8FAFC;
     }
+
+    .tax-formula-box {
+        background-color: #0D1B2A;
+        border: 1px solid #1E3A5F;
+        border-left: 4px solid #38BDF8;
+        border-radius: 8px;
+        padding: 0.90rem 1.10rem;
+        margin: 0.55rem 0 1.00rem 0;
+        font-size: 0.89rem;
+        line-height: 1.62;
+        color: var(--text-secondary);
+    }
+
+    .tax-formula-box b {
+        color: #F8FAFC;
+    }
+
+    .tax-formula-box code {
+        background-color: #16263D;
+        color: #7DD3FC;
+        padding: 0.12rem 0.36rem;
+        border-radius: 4px;
+        font-size: 0.84rem;
+    }
 </style>
 """
 
@@ -578,9 +602,15 @@ class PortfolioAllokation:
 
 @dataclass(frozen=True)
 class BootstrapKalibrierung:
+    stationaerer_block_bootstrap: bool = True
     drift_daempfung_pa: float = 0.015
+    drift_unsicherheit_pa: float = 0.0075
     mean_reversion_aktiv: bool = True
     mean_reversion_staerke_pa: float = 0.08
+    fx_risiko_aktiv: bool = True
+    fx_vola_pa: float = 0.085
+    makro_aktien_kopplung: bool = True
+    rentenstart_stresstest: str = "Kein künstlicher Schock"
 
 
 @dataclass(frozen=True)
@@ -683,6 +713,8 @@ def baue_makro_zeitreihen(
     makro: MakroParameter,
     tagesgeld_zins_pa: float,
     seed: int = 101,
+    m_preise: Optional[np.ndarray] = None,
+    makro_aktien_kopplung: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray, Dict[int, float], np.ndarray]:
     jahre_arr = np.arange(n_total_m + 1, dtype=float) / 12.0
     unique_years = sorted(set(int(y) for y in years))
@@ -702,22 +734,43 @@ def baue_makro_zeitreihen(
     vap_y = np.zeros(n_yrs, dtype=float)
     div_delta_y = np.zeros(n_yrs, dtype=float)
 
+    # Optionale Kopplung an tatsaechliche jaehrliche Aktienrenditen (Stagflations- & Zinszyklus-Realismus)
+    eq_z_by_idx = np.zeros(n_yrs, dtype=float)
+    if makro_aktien_kopplung and m_preise is not None and len(m_preise) == n_total_m + 1:
+        y_first: Dict[int, float] = {}
+        y_last: Dict[int, float] = {}
+        for idx_m in range(n_total_m + 1):
+            yy = int(years[idx_m])
+            if yy not in y_first:
+                y_first[yy] = float(m_preise[idx_m])
+            y_last[yy] = float(m_preise[idx_m])
+        eq_rets = np.array([
+            np.log(max(1e-6, y_last[y]) / max(1e-6, y_first[y])) for y in unique_years
+        ], dtype=float)
+        if float(np.std(eq_rets)) > 0.02:
+            eq_z_by_idx = np.clip((eq_rets - float(np.mean(eq_rets))) / max(0.08, float(np.std(eq_rets))), -2.5, 2.5)
+
     real_spread = tagesgeld_zins_pa - makro.inflation_pa
     cur_inf = makro.inflation_pa
     cur_tg = tagesgeld_zins_pa
 
     for idx in range(n_yrs):
-        shock_inf = rng.normal(0.0, 0.011)
-        cur_inf = float(np.clip(0.72 * cur_inf + 0.28 * makro.inflation_pa + shock_inf, 0.00, 0.075))
+        z_eq = float(eq_z_by_idx[idx])
+        # Schwache Boersenjahre erhoehen moderat das Inflations-/Stagflationsrisiko (rho ~ -0,25)
+        shock_inf = rng.normal(0.0, 0.0105) - 0.0038 * z_eq
+        cur_inf = float(np.clip(0.72 * cur_inf + 0.28 * makro.inflation_pa + shock_inf, 0.00, 0.080))
         infl_y[idx] = cur_inf
 
-        ziel_tg = cur_inf + real_spread
-        shock_tg = rng.normal(0.0, 0.006)
+        # Notenbank-Reaktion: Inflation treibt Zins, tiefe Aktien-Rezession daempft Zins leicht
+        rezession_impuls = 0.0035 * min(0.0, z_eq + 0.6)
+        ziel_tg = cur_inf + real_spread + rezession_impuls
+        shock_tg = rng.normal(0.0, 0.0058)
         cur_tg = float(np.clip(0.68 * cur_tg + 0.32 * ziel_tg + shock_tg, 0.00, 0.085))
         tg_y[idx] = cur_tg
 
         vap_y[idx] = float(np.clip(makro.basiszins_vorabpauschale_pa + 0.80 * (cur_tg - tagesgeld_zins_pa), 0.00, 0.065))
-        div_delta_y[idx] = float(np.clip(rng.normal(0.0, 0.003), -0.006, 0.006))
+        # Dividendenrendite reagiert leicht prozyklisch mit verzoegerten Kuerzungen in Krisen
+        div_delta_y[idx] = float(np.clip(rng.normal(0.0, 0.0028) + 0.0012 * z_eq, -0.007, 0.006))
 
     y_to_idx = {y: idx for idx, y in enumerate(unique_years)}
     infl_arr = np.empty(n_total_m + 1, dtype=float)
@@ -1323,6 +1376,7 @@ def simuliere_pfad(
     record_yearly_full: bool = False,
     record_monthly_full: bool = False,
     makro_seed_offset: int = 0,
+    makro_aktien_kopplung: bool = False,
 ) -> Dict[str, Dict]:
     n_total_m = len(m_preise) - 1
     n_entn_m = n_total_m - n_anspar_monate
@@ -1330,7 +1384,13 @@ def simuliere_pfad(
 
     jahre_arr = np.arange(n_total_m + 1, dtype=float) / 12.0
     infl_arr, m_tg_zins_arr, vap_basis_by_year, div_adj_arr = baue_makro_zeitreihen(
-        n_total_m, years, makro, allokation.tagesgeld_zins_pa, seed=makro.makro_zyklus_seed + makro_seed_offset
+        n_total_m,
+        years,
+        makro,
+        allokation.tagesgeld_zins_pa,
+        seed=makro.makro_zyklus_seed + makro_seed_offset,
+        m_preise=m_preise,
+        makro_aktien_kopplung=makro_aktien_kopplung,
     )
     m_preise_eff = m_preise * div_adj_arr
 
@@ -1596,6 +1656,18 @@ def simuliere_pfad(
         inf_r = float(infl_arr[n_anspar_monate])
         rentenbeg_brutto_nom, rentenbeg_netto_nom = b_r, n_r
         rentenbeg_brutto_real, rentenbeg_netto_real = b_r / inf_r, n_r / inf_r
+        k1_rb, k2_rb = float(p1[n_anspar_monate]), float(p2[n_anspar_monate])
+        rb_etf_b = etf_k.brutto_wert(k2_rb) if etf_k else 0.0
+        rb_etf_cost = (etf_k.sum_kosten_vap + etf_k.tagesgeld_bestand) if etf_k else 0.0
+        rb_avg_b = av_g.brutto_wert(k1_rb) if av_g else 0.0
+        rb_avu_b = av_u.brutto_wert(k1_rb) if av_u else 0.0
+        rb_avu_cost = av_u.kostenbasis if av_u else 0.0
+        rb_s3_b = s3_k.brutto_wert(k1_rb) if s3_k else 0.0
+        rb_s3_cost = s3_k.kostenbasis if s3_k else 0.0
+        rb_etf_gewinnquote = max(0.0, 1.0 - rb_etf_cost / rb_etf_b) if rb_etf_b > 1e-6 else 0.0
+        rb_avu_gewinnquote = max(0.0, 1.0 - rb_avu_cost / rb_avu_b) if rb_avu_b > 1e-6 else 0.0
+        rb_s3_gewinnquote = max(0.0, 1.0 - rb_s3_cost / rb_s3_b) if rb_s3_b > 1e-6 else 0.0
+        rb_av_gef_anteil = (rb_avg_b / b_r) if b_r > 1e-6 else 0.0
 
         if rf_10k is not None:
             k1_r = float(p1[n_anspar_monate])
@@ -1760,6 +1832,10 @@ def simuliere_pfad(
             "rentenbeg_netto_real": rentenbeg_netto_real,
             "rentenbeg_brutto_nom": rentenbeg_brutto_nom,
             "rentenbeg_netto_nom": rentenbeg_netto_nom,
+            "rb_etf_gewinnquote": rb_etf_gewinnquote,
+            "rb_avu_gewinnquote": rb_avu_gewinnquote,
+            "rb_s3_gewinnquote": rb_s3_gewinnquote,
+            "rb_av_gef_anteil": rb_av_gef_anteil,
             "rest_netto_real": rest_netto_real,
             "rest_netto_nom": n_f,
             "kum_entn_real": tot_entn_real,
@@ -2148,38 +2224,151 @@ def _generiere_bootstrap_pfade_kalibriert(
     seed: int,
     kalibrierung: BootstrapKalibrierung,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Verbesserter, kapitalmarkt-realistischer Block-Bootstrap:
+    1. Stationary Circular Block Bootstrap (Politis & Romano 1994): zirkulaere Ziehung ohne Edge-Bias
+       mit geometrisch verteilten Blocklaengen (organische Crash- und Volatilitaetscluster ohne starre Naehte).
+    2. Bayesianische Drift-Unsicherheit: jeder Pfad zieht einen eigenen langfristigen Rendite-Offset,
+       um echte Unsicherheit ueber künftige Dekadenrenditen abzubilden.
+    3. Asymmetrischer Bewertungskorridor: bremst extreme Blasen (> +30 % Log-Abweichung ueber Trend)
+       spuerbar ab, laesst tiefe Krisen und verlorene Jahrzehnte aber bewusst realistisch bestehen.
+    4. Optionales USD/EUR-Wechselkursrisiko (mean-reverting Ornstein-Uhlenbeck-Prozess mit moderater
+       Krisen-Korrelation).
+    5. Optionaler Sequence-of-Returns-Stresstest direkt zum Rentenbeginn.
+    """
     m_vals = kurse_m.to_numpy()
     m_ret = m_vals[1:] / m_vals[:-1]
     log_ret = np.log(m_ret)
+    n_hist = len(log_ret)
+    n_anspar_m = anspar_jahre * 12
     n_tot_m = (anspar_jahre + entnahme_jahre) * 12
 
-    max_start = len(log_ret) - block_monate
-    n_blocks = int(np.ceil(n_tot_m / block_monate))
     synth_dates = pd.date_range("2025-01-01", periods=n_tot_m + 1, freq="MS")
     rng = np.random.default_rng(seed)
 
     base_mu_m = float(np.mean(log_ret))
+    base_sd_m = max(1e-6, float(np.std(log_ret)))
     target_mu_m = base_mu_m - np.log(1.0 + max(0.0, kalibrierung.drift_daempfung_pa)) / 12.0
-    drift_shift_m = target_mu_m - base_mu_m
     kappa_m = kalibrierung.mean_reversion_staerke_pa / 12.0
+    p_new_block = 1.0 / max(1.0, float(block_monate))
 
+    # Parameter fuer USD/EUR-Wechselkurs-OU-Prozess (Halbwertszeit ~6 Jahre, rho_eq_fx ~ -0,15)
+    phi_fx = float(np.exp(-np.log(2.0) / 72.0))
+    sigma_fx_m = max(0.0, kalibrierung.fx_vola_pa) / np.sqrt(12.0)
+    rho_fx = -0.15
+    rho_fx_orth = float(np.sqrt(1.0 - rho_fx * rho_fx))
+
+    n_blocks_fix = int(np.ceil(n_tot_m / max(1, block_monate)))
     paths = np.empty((n_pfade, n_tot_m + 1), dtype=float)
-    for idx in range(n_pfade):
-        starts = rng.integers(0, max_start + 1, size=n_blocks)
-        sampled_log = np.concatenate([log_ret[s : s + block_monate] for s in starts])[:n_tot_m] + drift_shift_m
 
-        if kalibrierung.mean_reversion_aktiv:
-            log_p = np.empty(n_tot_m + 1, dtype=float)
-            log_p[0] = 0.0
-            for t in range(n_tot_m):
-                dev = log_p[t] - target_mu_m * t
-                log_p[t + 1] = log_p[t] + sampled_log[t] - kappa_m * dev
-            paths[idx, :] = 100.0 * np.exp(log_p)
+    for idx in range(n_pfade):
+        if kalibrierung.stationaerer_block_bootstrap:
+            # Politis & Romano (1994) zirkulaerer stationaerer Block-Bootstrap
+            idx_seq = np.empty(n_tot_m, dtype=np.int64)
+            u_jump = rng.random(n_tot_m)
+            rand_starts = rng.integers(0, n_hist, size=n_tot_m)
+            pos = int(rand_starts[0])
+            idx_seq[0] = pos
+            for t in range(1, n_tot_m):
+                if u_jump[t] < p_new_block:
+                    pos = int(rand_starts[t])
+                else:
+                    pos = (pos + 1) % n_hist
+                idx_seq[t] = pos
+            raw_sampled = log_ret[idx_seq]
         else:
-            paths[idx, 0] = 100.0
-            paths[idx, 1:] = 100.0 * np.exp(np.cumsum(sampled_log))
+            # Zirkulaerer Block-Bootstrap mit fester Blocklaenge (kein Edge-Bias)
+            starts = rng.integers(0, n_hist, size=n_blocks_fix)
+            offsets = np.arange(block_monate, dtype=np.int64)
+            idx_seq = ((starts[:, None] + offsets[None, :]) % n_hist).ravel()[:n_tot_m]
+            raw_sampled = log_ret[idx_seq]
+
+        # Pfad-individuelle Drift-Unsicherheit (Bayesianische Langfrist-Unsicherheit)
+        if kalibrierung.drift_unsicherheit_pa > 0.0:
+            sd_d = kalibrierung.drift_unsicherheit_pa
+            drift_err_pa = float(np.clip(rng.normal(0.0, sd_d), -2.2 * sd_d, 2.2 * sd_d))
+            path_mu_m = target_mu_m + drift_err_pa / 12.0
+        else:
+            path_mu_m = target_mu_m
+
+        sampled_log = raw_sampled + (path_mu_m - base_mu_m)
+
+        # Optionaler Sequence-of-Returns-Stresstest direkt zu Rentenbeginn
+        if kalibrierung.rentenstart_stresstest.startswith("-30 %") and n_anspar_m < n_tot_m:
+            s_end = min(n_tot_m, n_anspar_m + 12)
+            # Zusatzschock von log(0,70) ueber die ersten 12 Rentenmonate
+            sampled_log[n_anspar_m:s_end] += np.log(0.70) / max(1, s_end - n_anspar_m)
+        elif kalibrierung.rentenstart_stresstest.startswith("Verlorenes Jahrzehnt") and n_anspar_m < n_tot_m:
+            s_end = min(n_tot_m, n_anspar_m + 120)
+            # Daempft die ersten 10 Rentenjahre um ca. 5,5 Prozentpunkte p.a. (reale Stagnationsphase)
+            sampled_log[n_anspar_m:s_end] -= np.log(1.055) / 12.0
+
+        # Asymmetrischer Bewertungskorridor (daempft Blasen stark, Krisen bewusst schwach)
+        log_p = np.empty(n_tot_m + 1, dtype=float)
+        log_p[0] = 0.0
+        if kalibrierung.mean_reversion_aktiv:
+            band = 0.30
+            for t in range(n_tot_m):
+                dev = log_p[t] - path_mu_m * t
+                if dev > band:
+                    pull = kappa_m * (dev - band) + 0.15 * kappa_m * band
+                elif dev < -band:
+                    pull = 0.45 * kappa_m * (dev + band) - 0.15 * kappa_m * band
+                else:
+                    pull = 0.15 * kappa_m * dev
+                log_p[t + 1] = log_p[t] + sampled_log[t] - pull
+        else:
+            log_p[1:] = np.cumsum(sampled_log)
+
+        # Optionales USD/EUR-Wechselkursrisiko (mean-reverting OU-Prozess)
+        if kalibrierung.fx_risiko_aktiv and sigma_fx_m > 0.0:
+            z_eq = (raw_sampled - base_mu_m) / base_sd_m
+            z_ind = rng.normal(0.0, 1.0, size=n_tot_m)
+            fx_shocks = sigma_fx_m * (rho_fx * z_eq + rho_fx_orth * z_ind)
+            log_fx = np.empty(n_tot_m + 1, dtype=float)
+            log_fx[0] = 0.0
+            for t in range(n_tot_m):
+                log_fx[t + 1] = float(np.clip(phi_fx * log_fx[t] + fx_shocks[t], -0.55, 0.55))
+            paths[idx, :] = 100.0 * np.exp(log_p + log_fx)
+        else:
+            paths[idx, :] = 100.0 * np.exp(log_p)
 
     return paths, synth_dates.year.to_numpy(), synth_dates.month.to_numpy()
+
+
+def _berechne_pfad_diagnostik(paths: np.ndarray, inflation_pa: float) -> Dict[str, float]:
+    """Berechnet reale Marktdiagnostik ueber alle generierten Bootstrap-Aktienpfade."""
+    n_pfade, n_pts = paths.shape
+    n_m = n_pts - 1
+    n_yrs = n_m / 12.0
+
+    cagr_nom = (paths[:, -1] / paths[:, 0]) ** (1.0 / n_yrs) - 1.0
+    cagr_real = (1.0 + cagr_nom) / (1.0 + inflation_pa) - 1.0
+
+    m_log_ret = np.diff(np.log(np.maximum(1e-6, paths)), axis=1)
+    vola_pa = np.std(m_log_ret, axis=1) * np.sqrt(12.0)
+
+    running_max = np.maximum.accumulate(paths, axis=1)
+    drawdowns = (paths / running_max) - 1.0
+    max_dd = np.min(drawdowns, axis=1)  # negativ
+
+    # Anteil aller rollierenden 10-Jahres-Fenster mit negativer realer Rendite ("Verlorene Jahrzehnte")
+    lost_decade_rate = 0.0
+    if n_m >= 120:
+        infl_10y = (1.0 + inflation_pa) ** 10.0
+        ratios_10y = (paths[:, 120:] / paths[:, :-120]) / infl_10y
+        lost_decade_rate = float(np.mean(ratios_10y < 1.0) * 100.0)
+
+    return {
+        "cagr_nom_med": float(np.median(cagr_nom) * 100.0),
+        "cagr_nom_p10": float(np.percentile(cagr_nom, 10) * 100.0),
+        "cagr_nom_p90": float(np.percentile(cagr_nom, 90) * 100.0),
+        "cagr_real_med": float(np.median(cagr_real) * 100.0),
+        "vola_med": float(np.median(vola_pa) * 100.0),
+        "max_dd_med": float(np.median(max_dd) * 100.0),
+        "max_dd_p10": float(np.percentile(max_dd, 10) * 100.0),  # 10. Perzentil = schwerster Crash (90 % besser)
+        "lost_decade_pct": lost_decade_rate,
+    }
 
 
 def berechne_rollierende_analyse(
@@ -2231,6 +2420,7 @@ def berechne_rollierende_analyse(
             allokation=allokation,
             record_yearly_full=True,
             makro_seed_offset=w_i,
+            makro_aktien_kopplung=True,
         )
         best_val = max(v["gesamt_netto_real"] for v in erg.values())
         for s in STRATEGIEN_REIHENFOLGE:
@@ -2372,6 +2562,7 @@ def berechne_bootstrap_analyse(
             start_budget_real=start_budget_real, ziel_entnahme_real=ziel_entnahme_real,
             renteneintritt_alter=renten_alter, makro=makro, steuer=steuer, kosten=kosten,
             allokation=allokation, record_yearly_full=True, makro_seed_offset=p_idx,
+            makro_aktien_kopplung=kalibrierung.makro_aktien_kopplung,
         )
         for s in STRATEGIEN_REIHENFOLGE:
             v = erg[s]
@@ -2446,6 +2637,7 @@ def berechne_bootstrap_analyse(
         "renten_alter": renten_alter,
         "end_alter": end_alter,
         "n_pfade": n_pfade,
+        "diagnostik": _berechne_pfad_diagnostik(paths, makro.inflation_pa),
     }
 
 
@@ -2526,6 +2718,7 @@ def berechne_sparraten_und_renten_rechner(
                     start_budget_real=sparrate, ziel_entnahme_real=rente,
                     renteneintritt_alter=renteneintritt_alter, makro=makro, steuer=steuer, kosten=kosten,
                     allokation=allokation, strategien_filter=[s], makro_seed_offset=seed_off,
+                    makro_aktien_kopplung=(kalibrierung.makro_aktien_kopplung if methode != "rollierend" else True),
                 )
                 if erg[s]["erschoepft_monat"] is not None:
                     fail_flags[idx_p] = True
@@ -3508,11 +3701,15 @@ def plot_einzelprodukt_verlauf_plotly(
 
 
 # =============================================================================
-# 7. PRODUKT-DOSSIERS (UMFASSEND, LIVE-DYNAMISCH & MIT TEXTUMBRUCH)
+# 7. PRODUKT-DOSSIERS (TIEFENANALYSE STEUERN, LIVE-RECHENBEISPIELE & TEXTUMBRUCH)
 # =============================================================================
 
 def _step_html(titel: str, text: str) -> str:
     return f'<div class="step-card"><div class="step-title">{titel}</div>{text}</div>'
+
+
+def _tax_box_html(titel: str, body: str) -> str:
+    return f'<div class="tax-formula-box"><div class="step-title" style="color:#7DD3FC;">{titel}</div>{body}</div>'
 
 
 def _render_two_col_cards(
@@ -3545,6 +3742,22 @@ def _render_timeline(steps: Sequence[Tuple[str, str]]) -> None:
     st.markdown(f'<div class="timeline-wrap">{"".join(items)}</div>', unsafe_allow_html=True)
 
 
+def _berechne_vap_beispiel_100k(makro: MakroParameter, steuer: SteuerParameter) -> Dict[str, float]:
+    """Berechnet die jaehrliche Vorabpauschale (§ 18 InvStG) fuer 100.000 Euro Aktien-ETF-Bestand."""
+    basisertrag = 100_000.0 * 0.70 * makro.basiszins_vorabpauschale_pa
+    nach_tfs = basisertrag * (1.0 - steuer.teilfreistellung_depot)
+    nach_pb = max(0.0, nach_tfs - steuer.sparer_pauschbetrag_pa)
+    steuer_mit_pb = nach_pb * steuer.abgeltungssteuer
+    steuer_ohne_pb = nach_tfs * steuer.abgeltungssteuer
+    return {
+        "basisertrag": basisertrag,
+        "nach_tfs": nach_tfs,
+        "nach_pb": nach_pb,
+        "steuer_mit_pb": steuer_mit_pb,
+        "steuer_ohne_pb": steuer_ohne_pb,
+    }
+
+
 def render_produkt_detailseite(
     produkt_name: str,
     det_res: Dict[str, Dict],
@@ -3567,7 +3780,7 @@ def render_produkt_detailseite(
     unit_short = "real" if is_real else "nominal"
     plan_txt = beschreibe_umschichtungsplan(allokation)
 
-    # Live-Steuer- und Beispielwerte aus aktuellen Reglern
+    # Live-Steuer- und Beispielwerte aus aktuellen Reglern & Simulation
     ea_ratio = ERTRAGSANTEIL_TABELLE.get(renten_alter, 0.17)
     est_eff_alt_av = berechne_eff_est_satz_alter(steuer, 12.0 * ziel_entnahme_real * 0.85, False)
     est_eff_alt_s3 = berechne_eff_est_satz_alter(steuer, 12.0 * ziel_entnahme_real * 0.35, False)
@@ -3575,13 +3788,27 @@ def render_produkt_detailseite(
     eff_s3_gewinn_tax_r = (1.0 - steuer.teilfreistellung_schicht3) * steuer.halbeinkuenfte_faktor * est_eff_alt_s3
     eff_av_ungef_tax_r = steuer.halbeinkuenfte_faktor * est_eff_alt_av
     eff_lr_s3_tax_r = ea_ratio * est_eff_alt_s3
-
-    steuer_modus_kurz = (
-        f"Progressiver ESt-Tarif (§ 32a EStG über {_fmt_eur(steuer.sonstiges_einkommen_alter_real)} realem sonstigen Renteneinkommen)"
-        if steuer.progressiver_est_tarif
-        else f"Pauschaler ESt-Satz von {_fmt_pct(steuer.eff_est_alter_flach, 1)}"
+    zuschlag_txt = (
+        ("inkl. 5,5 % Soli" if steuer.soli_auf_est else "ohne Soli")
+        + (f" + {_fmt_pct(steuer.kirchensteuer_satz, 0)} KiSt" if steuer.kirchensteuer_satz > 0 else ", ohne KiSt")
     )
 
+    steuer_modus_kurz = (
+        f"Progressiver ESt-Tarif (§ 32a EStG über {_fmt_eur(steuer.sonstiges_einkommen_alter_real)} sonstigem Alterseinkommen, {zuschlag_txt})"
+        if steuer.progressiver_est_tarif
+        else f"Pauschaler ESt-Satz von {_fmt_pct(steuer.eff_est_alter_flach, 1)} ({zuschlag_txt})"
+    )
+
+    # Echte simulierte Gewinnquoten & Topf-Anteile zu Rentenbeginn
+    gq_etf = float(r.get("rb_etf_gewinnquote", 0.65))
+    gq_avu = float(r.get("rb_avu_gewinnquote", 0.65))
+    gq_s3 = float(r.get("rb_s3_gewinnquote", 0.65))
+    av_gef_ant = float(r.get("rb_av_gef_anteil", 0.50))
+
+    # Vorabpauschalen-Beispiel bei 100.000 Euro Bestand
+    vap100 = _berechne_vap_beispiel_100k(makro, steuer)
+
+    # Foerder-Beispiel Monat 1 / Jahr 1
     av_eigen_m1 = min(150.0, start_budget_real)
     av_zulage_m1 = 45.0 * (av_eigen_m1 / 150.0)
     av_ersparnis_m1 = (av_eigen_m1 + av_zulage_m1) * steuer.eff_est_anspar
@@ -3590,6 +3817,7 @@ def render_produkt_detailseite(
 
     rb_b = r["rentenbeg_brutto_real"] if is_real else r["rentenbeg_brutto_nom"]
     rb_n = r["rentenbeg_netto_real"] if is_real else r["rentenbeg_netto_nom"]
+    rb_b_real = r["rentenbeg_brutto_real"]
     gn = r["gesamt_netto_real"] if is_real else r["gesamt_netto_nom"]
     gn_etf = r_etf["gesamt_netto_real"] if is_real else r_etf["gesamt_netto_nom"]
     eigen_tot = r["eigen_real"] if is_real else r["eigen_nom"]
@@ -3654,20 +3882,89 @@ def render_produkt_detailseite(
             col_widths=["20%", "22%", "28%", "30%"],
         )
 
-        st.markdown("### 3. Steuerliche Behandlung über den gesamten Lebenszyklus")
+        st.markdown("### 3. Tiefenanalyse Steuern: Regeln, Live-Rechenbeispiel und Optimierung")
+        st.markdown("#### 3.1 Steuerliche Behandlung über den gesamten Lebenszyklus")
         render_doc_table(
             ["Phase / Thema", "Geförderter AV-Kern (bis 150 Euro/Monat)", "Freier ETF-Anteil (Überschuss + Steuererstattung)"],
             [
-                ("Beiträge (Ansparphase)", f"Eigenbeitrag (bis 150 Euro/Monat) plus Zulage (bis 45 Euro/Monat) wirken als Sonderausgabenabzug. Bei aktuell {_fmt_pct(steuer.eff_est_anspar, 1)} Grenzsteuersatz entsteht nach Günstigerprüfung anfangs eine jährliche Steuererstattung von ca. {_fmt_eur(av_erstattung_m1 * 12)}.", "Einzahlung aus bereits versteuertem Nettoeinkommen; keine Zulagen, kein Sonderausgabenabzug."),
-                ("Kapital & Erträge (Ansparphase)", "Vollständig nachgelagert: keine jährliche Vorabpauschale, keine Abgeltungssteuer auf Dividenden oder Kursgewinne.", f"Jährliche Vorabpauschale (§ 18 InvStG) und Tagesgeldzinsen; {_fmt_pct(steuer.teilfreistellung_depot, 0)} Teilfreistellung auf Aktien-ETF und {_fmt_eur(steuer.sparer_pauschbetrag_pa)} Sparer-Pauschbetrag."),
+                ("Beiträge (Ansparphase)", f"Eigenbeitrag (bis 150 Euro/Monat) plus Grundzulage (bis 45 Euro/Monat) wirken als Sonderausgabenabzug. Das Finanzamt führt die Günstigerprüfung durch: Ist der Steuervorteil ({_fmt_pct(steuer.eff_est_anspar, 1)}) höher als die Zulage, wird die Differenz als Einkommensteuer-Erstattung ausgezahlt (anfangs ca. {_fmt_eur(av_erstattung_m1 * 12)}/Jahr).", "Einzahlung aus bereits versteuertem Nettoeinkommen; keine Zulagen und kein Sonderausgabenabzug."),
+                ("Kapital & Erträge (Ansparphase)", "Vollständig nachgelagerte Besteuerung: keine jährliche Vorabpauschale, keine Abgeltungssteuer auf Dividenden oder Kursgewinne.", f"Jährliche Vorabpauschale (§ 18 InvStG) und Tagesgeldzinsen; {_fmt_pct(steuer.teilfreistellung_depot, 0)} Teilfreistellung auf Aktien-ETF und {_fmt_eur(steuer.sparer_pauschbetrag_pa)} Sparer-Pauschbetrag."),
                 ("Umschichtung / Rebalancing", "Fondswechsel und Gleitpfad-Umschichtungen innerhalb des AV-Depots sind vollständig steuerfrei.", "Jeder ETF-Verkauf löst FIFO-Gewinnbesteuerung aus; Cashflow-Rebalancing über neue Sparraten und Steuererstattungen reduziert Verkäufe deutlich."),
-                ("Renteneintritt & Abschläge", "Förderunschädlicher Abruf im Reformkonzept regulär ab Mindestalter (voraussichtlich Alter 65). Vorzeitige förderschädliche Kündigung erzwingt Rückzahlung aller Zulagen und Steuerersparnisse plus Ertragsbesteuerung.", "Kein Mindestalter, keine Kündigungsabschläge, jederzeit freie Teil- oder Vollentnahme zum aktuellen Börsenkurs."),
-                ("Auszahlung: Einmalauszahlung", "Im Reformkonzept voraussichtlich auf maximal 30 % zu Rentenbeginn begrenzt; voll einkommensteuerpflichtig (Progressionsspitze beachten).", f"Jederzeit 100 % möglich; Gewinne nach {_fmt_pct(steuer.teilfreistellung_depot, 0)} Teilfreistellung mit effektiv {_fmt_pct(eff_etf_tax_r, 2)} Abgeltungssteuer (FIFO)."),
-                ("Auszahlung: Auszahlungsplan", f"Geplant mindestens bis Alter 85: jede Auszahlung (Beiträge, Zulagen und Gewinne) unterliegt zu 100 % dem persönlichen ESt-Satz ({steuer_modus_kurz}, aktuell ca. {_fmt_pct(est_eff_alt_av, 1)}).", f"Beliebige monatliche Verkäufe; nur der Gewinnanteil jeder verkauften FIFO-Tranche wird mit effektiv {_fmt_pct(eff_etf_tax_r, 2)} besteuert (nach Sparer-Pauschbetrag)."),
-                ("Auszahlung: Lebenslange Leibrente", "Optional über Versicherer/Verrentungspartner; laufende Rente aus dem geförderten Kern wird zu 100 % nachgelagert besteuert.", "Nicht direkt integriert (nur über manuelle Einmalzahlung in eine Sofortrente möglich)."),
-                ("Vererbung & Insolvenzschutz", "Wertpapiere als Sondervermögen; im Todesfall vererbbar (bei förderschädlicher Auszahlung an Nicht-Hinterbliebene Rückforderung der Förderung möglich).", "Sondervermögen (Depotbank-Insolvenzschutz); uneingeschränkt vererbbar nach Erbschaftsteuer-Freibeträgen (Anschaffungskosten gehen über)."),
+                ("Renteneintritt & förderschädliche Kündigung", "Förderunschädlicher Abruf im Reformkonzept regulär ab Mindestalter (voraussichtlich Alter 65). Vorzeitige förderschädliche Kündigung erzwingt Rückzahlung aller Zulagen und Steuererstattungen plus volle Ertragsbesteuerung.", "Kein Mindestalter, keine Kündigungsabschläge, jederzeit freie Teil- oder Vollentnahme zum aktuellen Börsenkurs."),
+                ("Auszahlung: Einmalauszahlung", "Im Reformkonzept voraussichtlich auf maximal 30 % zu Rentenbeginn begrenzt; voll einkommensteuerpflichtig (hohe Progressionsspitze nach § 32a EStG im Auszahlungsjahr beachten!).", f"Jederzeit 100 % möglich; Gewinne nach {_fmt_pct(steuer.teilfreistellung_depot, 0)} Teilfreistellung mit effektiv {_fmt_pct(eff_etf_tax_r, 2)} Abgeltungssteuer (FIFO) – keine ESt-Progression."),
+                ("Auszahlung: Auszahlungsplan", f"Geplant mindestens bis Alter 85: 100 % der Auszahlung (Eigenbeiträge + Zulagen + Gewinne) unterliegen dem persönlichen ESt-Satz ({steuer_modus_kurz}, aktuell ca. {_fmt_pct(est_eff_alt_av, 1)}).", f"Beliebige monatliche Verkäufe; nur der Gewinnanteil jeder verkauften FIFO-Tranche wird mit effektiv {_fmt_pct(eff_etf_tax_r, 2)} besteuert (abzgl. Sparer-Pauschbetrag)."),
+                ("Auszahlung: Lebenslange Leibrente", "Optional über Versicherer/Verrentungspartner; laufende Rente aus dem geförderten Kern wird zu 100 % nachgelagert besteuert (kein günstiger Ertragsanteil!).", "Nicht direkt integriert (nur über manuelle Einmalzahlung in eine private Sofortrente möglich)."),
+                ("Immobilien-Entnahme (Wohnförderkonto)", "Falls § 92a EStG übernommen wird: förderunschädliche Entnahme für selbstgenutztes Wohneigentum möglich; entnommener Betrag wird auf fiktivem Wohnförderkonto (bisher 2 % p.a.) verzinst und im Alter voll versteuert (Einmalzahlung mit 30 % Abschlag).", "Uneingeschränkt und ohne Selbstnutzungspflicht als Eigenkapital (auch für vermietete Immobilien) nutzbar; nur realisierte Kursgewinne werden einmalig mit Abgeltungssteuer belastet."),
+                ("Vererbung & Insolvenzschutz", "Wertpapiere als Sondervermögen; im Todesfall vererbbar (bei Auszahlung an Nicht-Ehegatten/Nicht-Kinder droht Rückforderung der Förderung).", "Sondervermögen (Bank-Insolvenzschutz); uneingeschränkt vererbbar nach Erbschaftsteuer-Freibeträgen (Erben übernehmen die Einstandskurse)."),
             ],
             col_widths=["22%", "39%", "39%"],
+        )
+
+        # Live-Rechenbeispiel 3.2 fuer Hybrid
+        entn_bsp = 10_000.0
+        av_teil = entn_bsp * av_gef_ant
+        etf_teil = entn_bsp - av_teil
+        st_av_bsp = av_teil * est_eff_alt_av
+        etf_gew_bsp = etf_teil * gq_etf
+        etf_stpfl_bsp = etf_gew_bsp * (1.0 - steuer.teilfreistellung_depot)
+        st_etf_bsp = etf_stpfl_bsp * steuer.abgeltungssteuer
+        st_ges_bsp = st_av_bsp + st_etf_bsp
+        netto_ges_bsp = entn_bsp - st_ges_bsp
+        est_einmal_30 = berechne_eff_est_satz_alter(steuer, max(1000.0, rb_b_real * av_gef_ant * 0.30), False)
+
+        st.markdown("#### 3.2 Konkretes Live-Rechenbeispiel: So rechnet das Finanzamt bei deinen Einstellungen")
+        st.markdown(
+            _tax_box_html(
+                "Ansparphase – Förderung im 1. Jahr & Vorabpauschale im freien ETF-Teil",
+                f"<b>1) Geförderter AV-Kern (1. Jahr):</b> Eigenbeitrag <code>{_fmt_eur2(av_eigen_m1 * 12)}</code> + Grundzulage <code>{_fmt_eur2(av_zulage_m1 * 12)}</code> = "
+                f"<b>{_fmt_eur2((av_eigen_m1 + av_zulage_m1) * 12)}</b> Sonderausgabenabzug. Bei {_fmt_pct(steuer.eff_est_anspar, 1)} Grenzsteuersatz ergibt sich eine "
+                f"Gesamt-Steuerersparnis von <code>{_fmt_eur2(av_ersparnis_m1 * 12)}</code>. Nach Anrechnung der Zulage überweist das Finanzamt "
+                f"<b>{_fmt_eur2(av_erstattung_m1 * 12)} Steuererstattung</b> im Monat {steuer.steuererstattung_monat} des Folgejahres direkt in dein freies ETF-Depot.<br>"
+                f"<b>2) Freier ETF-Teil (Vorabpauschale § 18 InvStG bei 100.000 Euro Bestand):</b> "
+                f"<code>100.000 € × 0,7 × {_fmt_pct(makro.basiszins_vorabpauschale_pa, 1)} Basiszins = {_fmt_eur(vap100['basisertrag'])}</code> Basisertrag → "
+                f"nach {_fmt_pct(steuer.teilfreistellung_depot, 0)} Teilfreistellung <code>{_fmt_eur(vap100['nach_tfs'])}</code> steuerpflichtig → "
+                f"nach {_fmt_eur(steuer.sparer_pauschbetrag_pa)} Sparer-Pauschbetrag fallen <b>{_fmt_eur2(vap100['steuer_mit_pb'])}/Jahr</b> an "
+                f"(ohne freien Pauschbetrag: {_fmt_eur2(vap100['steuer_ohne_pb'])}/Jahr). Im AV-Kern beträgt die Vorabpauschale dagegen dauerhaft <b>0,00 Euro</b>.",
+            ),
+            unsafe_allow_html=True,
+        )
+        render_doc_table(
+            ["Rechenschritt bei 10.000 Euro Brutto-Entnahme zu Rentenbeginn", f"AV-Kern ({_fmt_pct(av_gef_ant, 0)} Anteil)", f"Freier ETF-Teil ({_fmt_pct(1.0 - av_gef_ant, 0)} Anteil)", "Hybrid gesamt"],
+            [
+                ("1. Brutto-Entnahme aus dem Kapitalstock", _fmt_eur2(av_teil), _fmt_eur2(etf_teil), _fmt_eur2(entn_bsp)),
+                ("2. Steuerfreier Kapitalrückfluss (eigene Einzahlungen)", "0,00 Euro (100 % nachgelagert)", f"{_fmt_eur2(etf_teil - etf_gew_bsp)} (Gewinnanteil {_fmt_pct(gq_etf, 1)})", _fmt_eur2(etf_teil - etf_gew_bsp)),
+                ("3. Steuerpflichtige Basis nach Teilfreistellung", f"{_fmt_eur2(av_teil)} (keine TFS)", f"{_fmt_eur2(etf_stpfl_bsp)} (nach {_fmt_pct(steuer.teilfreistellung_depot, 0)} TFS)", _fmt_eur2(av_teil + etf_stpfl_bsp)),
+                ("4. Anzuwendender Steuersatz (aktueller Regler)", f"{_fmt_pct(est_eff_alt_av, 1)} ESt (persönlich)", f"{_fmt_pct(steuer.abgeltungssteuer, 3)} Abgeltungssteuer", "Kombiniert (ohne Pauschbetrag)"),
+                ("5. Steuerabzug an das Finanzamt", _fmt_eur2(st_av_bsp), _fmt_eur2(st_etf_bsp), _fmt_eur2(st_ges_bsp)),
+                ("6. Netto-Auszahlung auf deinem Girokonto", _fmt_eur2(av_teil - st_av_bsp), _fmt_eur2(etf_teil - st_etf_bsp), f"{_fmt_eur2(netto_ges_bsp)} (effektiv {_fmt_pct(st_ges_bsp / entn_bsp, 1)} auf Auszahlung)"),
+            ],
+            col_widths=["31%", "23%", "23%", "23%"],
+        )
+        render_doc_table(
+            ["Auszahlungsweg (Hybrid)", "Steuerliche Behandlung im AV-Kern", "Steuerliche Behandlung im freien ETF-Teil", "Effektive Wirkung bei deinen Daten"],
+            [
+                ("30 % Einmalauszahlung AV + Teilverkauf ETF", f"30 % des AV-Kerns ({_fmt_eur(rb_b_real * av_gef_ant * 0.30)} real) auf einen Schlag mit persönlicher ESt → Progressionsspitze auf ca. {_fmt_pct(est_einmal_30, 1)}!", f"Beliebiger Teilverkauf; Gewinnanteil nach {_fmt_pct(steuer.teilfreistellung_depot, 0)} TFS mit {_fmt_pct(eff_etf_tax_r, 2)} (keine Progression).", "Hohe Einmal-Entnahmen daher möglichst aus dem freien ETF-Teil bedienen, nicht aus dem AV-Kern."),
+                ("Monatlicher Auszahlungsplan (Modell-Standard)", f"Laufend 100 % ESt-pflichtig (~{_fmt_pct(est_eff_alt_av, 1)}), streckt die Progression gleichmäßig über alle Rentenjahre.", f"Nur realisierte FIFO-Gewinne steuerpflichtig (~{_fmt_pct(eff_etf_tax_r, 2)} auf Gewinn); jährlicher Sparer-Pauschbetrag schützt zusätzlich.", f"Kombiniert im Rechenbeispiel nur {_fmt_pct(st_ges_bsp / entn_bsp, 1)} Steuer auf die gesamte Brutto-Entnahme."),
+                ("Lebenslange Leibrente (AV-Kern)", "100 % der laufenden Rente unterliegt dem persönlichen ESt-Satz (kein Ertragsanteil!).", "Freies ETF-Depot bleibt als liquider, vererbbarer Kapitalpuffer neben der Leibrente bestehen.", "Sichert Grundbedarf über AV-Kern ab und bewahrt maximale Flexibilität über das freie Depot."),
+            ],
+            col_widths=["22%", "26%", "26%", "26%"],
+        )
+
+        st.markdown("#### 3.3 Steuer-Optimierungen & typische Steuerfallen")
+        _render_two_col_cards(
+            "Legale Steuer-Optimierungen in der Praxis",
+            [
+                "<b>Gestaffeltes Entsparen nach Progression:</b> In Jahren mit hohem sonstigen Einkommen (z. B. Abfindung, Übergangszeit) vorrangig aus dem freien ETF-Depot entnehmen (flache Abgeltungssteuer); in Jahren mit niedrigem Einkommen den AV-Kern im niedrigen § 32a-Bereich nutzen.",
+                "<b>Steuererstattung konsequent reinvestieren:</b> Die jährliche Erstattung ins freie ETF-Depot ist der eigentliche Renditeturbo des Hybrid-Modells – wird sie verkonsumiert, schrumpft der Vorteil dramatisch.",
+                "<b>ETF-Wechsel im freien Teil (FIFO-Optimierung):</b> Alle 7–10 Jahre auf einen anderen MSCI-World-ETF umschwenken, um im Alter zuerst jüngere, steuerärmere Anteile zu verkaufen.",
+            ],
+            "Typische Steuerfallen vermeiden",
+            [
+                "<b>30-%-Einmalentnahme aus dem AV-Kern im Jahr der letzten Gehaltszahlung:</b> Schiebt die Auszahlung direkt in den Spitzensteuersatz (42–45 %). Wenn überhaupt, erst im ersten vollen Kalenderjahr ohne Arbeitslohn entnehmen.",
+                "<b>Förderschädliche Kündigung vor Rentenbeginn:</b> Erzwingt die komplette Rückzahlung aller Zulagen und Steuererstattungen der letzten Jahrzehnte auf einen Schlag.",
+                "<b>Unnötige Überzahlung in teures AV-Depot:</b> Sobald die jährliche Fördergrenze ausgeschöpft ist, gehört jeder weitere Euro ins kostenlose freie Depot.",
+            ],
+            right_accent="card-amber",
         )
 
         st.markdown("### 4. Detaillierte Erklärung aller Kostenparameter")
@@ -3688,9 +3985,9 @@ def render_produkt_detailseite(
             ("Monat 1 – Erster Euro und Aufteilung", f"Von deiner Start-Sparrate ({_fmt_eur(start_budget_real)}) gehen <b>{_fmt_eur2(av_eigen_m1)}</b> ins Altersvorsorgedepot; der Staat legt anteilig <b>{_fmt_eur2(av_zulage_m1)}</b> Grundzulage drauf. Die verbleibenden <b>{_fmt_eur2(rest_m1)}</b> kaufst du direkt im kostenlosen ETF-Depot."),
             (f"Jahr 1 bis {det_anspar_j} – Steuererstattung & Zinseszins", f"Im Monat {steuer.steuererstattung_monat} des Folgejahres fließt die Einkommensteuer-Erstattung (anfangs ca. <b>{_fmt_eur(av_erstattung_m1 * 12)}/Jahr</b>) automatisch in dein freies ETF-Depot und arbeitet dort zusätzlich. Im freien Teil prüft die Depotbank am 1. Januar die Vorabpauschale; der AV-Kern wächst steuerfrei."),
             ("Vor Rentenbeginn – Gleitpfad & Umschichtung (Methoden A/B)", f"Aktiver Plan: {plan_txt} Der AV-Kern schichtet komplett steuerfrei um; im freien ETF-Depot lenkt Cashflow-Rebalancing neue Einzahlungen und Steuererstattungen zuerst ins Tagesgeld."),
-            (f"Stichtag Rentenbeginn (Jahr {det_anspar_j}) – Kapitalstand", f"Im deterministischen Modell stehen brutto <b>{_fmt_eur(rb_b)}</b> beziehungsweise netto nach latenten Steuern <b>{_fmt_eur(rb_n)}</b> bereit."),
-            (f"Auszahlphase (Jahr {det_anspar_j} bis {det_anspar_j + det_entn_j}) – Monatliche Rente", f"Jeden Monat werden netto <b>{_fmt_eur(ziel_entnahme_real)} (real)</b> entnommen – proportional aus dem AV-Kern (100 % ESt-pflichtig) und dem freien Depot (FIFO-Gewinne mit effektiv {_fmt_pct(eff_etf_tax_r, 2)} nach Sparer-Pauschbetrag). Kumulierte Auszahlungen: <b>{_fmt_eur(kum_entn)}</b>."),
-            ("Letzter Euro & Nachlass", f"Am Ende der simulierten {det_entn_j} Entnahmejahre verbleibt ein Netto-Restvermögen von <b>{_fmt_eur(rest_n)}</b> ({status_txt}). In der Praxis lässt sich durch gestaffeltes Entsparen (je nach Einkommen erst freies Depot oder AV-Kern) die Steuerlast weiter optimieren."),
+            (f"Stichtag Rentenbeginn (Jahr {det_anspar_j}) – Kapitalstand", f"Im deterministischen Modell stehen brutto <b>{_fmt_eur(rb_b)}</b> beziehungsweise netto nach latenten Steuern <b>{_fmt_eur(rb_n)}</b> bereit (AV-Kern-Anteil: {_fmt_pct(av_gef_ant, 0)})."),
+            (f"Auszahlphase (Jahr {det_anspar_j} bis {det_anspar_j + det_entn_j}) – Monatliche Rente", f"Jeden Monat werden netto <b>{_fmt_eur(ziel_entnahme_real)} (real)</b> entnommen – proportional aus dem AV-Kern (100 % ESt-pflichtig) und dem freien Depot (FIFO-Gewinne mit effektiv {_fmt_pct(eff_etf_tax_r, 2)} nach Sparer-Pauschbetrag). Kumulierte Auszahlungen: <b>{_fmt_eur(kum_entn)}</b>, Auszahlungssteuern: <b>{_fmt_eur(entn_st_tot)}</b>."),
+            ("Letzter Euro & Nachlass", f"Am Ende der simulierten {det_entn_j} Entnahmejahre verbleibt ein Netto-Restvermögen von <b>{_fmt_eur(rest_n)}</b> ({status_txt})."),
         ])
 
         st.markdown("### 6. Modellgrenzen und Abweichungen zur Realität")
@@ -3732,20 +4029,82 @@ def render_produkt_detailseite(
             col_widths=["20%", "22%", "28%", "30%"],
         )
 
-        st.markdown("### 3. Steuerliche Behandlung über den gesamten Lebenszyklus")
+        st.markdown("### 3. Tiefenanalyse Steuern: Regeln, Live-Rechenbeispiel und Optimierung")
+        st.markdown("#### 3.1 Steuerliche Behandlung über den gesamten Lebenszyklus")
         render_doc_table(
             ["Phase / Thema", "Gesetzliche Regelung (Deutschland)", "Aktuelle Abbildung & Steuersätze im Modell"],
             [
                 ("Beiträge (Ansparphase)", "Einzahlungen erfolgen aus versteuertem Nettoeinkommen; keine Zulagen und kein Sonderausgabenabzug.", "100 % der Sparrate (abzgl. optionaler Ordergebühr) kauft sofort ETF-Anteile bzw. Tagesgeld."),
                 ("Kapital & Erträge (Ansparphase)", "Jährliche Vorabpauschale (§ 18 InvStG: 70 % × Basiszins × Jahresanfangswert, gedeckelt auf Wertzuwachs) sowie Abgeltungssteuer auf Tagesgeldzinsen.", f"Aktien-ETF erhält {_fmt_pct(steuer.teilfreistellung_depot, 0)} Teilfreistellung → effektiv {_fmt_pct(eff_etf_tax_r, 2)} Steuer; Tagesgeldzinsen {_fmt_pct(steuer.abgeltungssteuer, 3)}. Zuerst greift der Sparer-Pauschbetrag ({_fmt_eur(steuer.sparer_pauschbetrag_pa)}/Jahr)."),
-                ("Umschichtung / Rebalancing", "Jeder Teilverkauf realisiert Kursgewinne nach dem FIFO-Prinzip (älteste Anteile zuerst) und löst sofort Abgeltungssteuer aus.", f"Bereits gezahlte Vorabpauschalen werden je Tranche exakt angerechnet. Cashflow-Rebalancing ({'aktiv' if allokation.cashflow_rebalancing_etf else 'aus'}) vermeidet unnötige Verkäufe."),
+                ("Umschichtung / Rebalancing", "Jeder Teilverkauf realisiert Kursgewinne nach dem FIFO-Prinzip (älteste Anteile zuerst) und löst sofort Abgeltungssteuer aus.", f"Bereits gezahlte Vorabpauschalen werden je Tranche exakt angerechnet (keine Doppelbesteuerung). Cashflow-Rebalancing ({'aktiv' if allokation.cashflow_rebalancing_etf else 'aus'}) vermeidet unnötige Verkäufe."),
                 ("Renteneintritt & Abschläge", "Kein gesetzliches Mindestalter, keine Abschläge, keine Storno- oder Kündigungsgebühren.", "Volle Liquidität zu jedem Zeitpunkt – auch vor Alter 62 oder 65 ohne steuerliche Nachteile."),
-                ("Auszahlung: Einmalauszahlung", "Jederzeit vollständig oder teilweise möglich; besteuert wird ausschließlich der verbleibende Gewinn oberhalb von Kaufkurs plus Vorabpauschalen.", f"Effektiv {_fmt_pct(eff_etf_tax_r, 2)} auf den Gewinn (bei sehr niedrigem Gesamteinkommen im Alter über Günstigerprüfung § 32d Abs. 6 EStG auch niedrigerer ESt-Satz möglich)."),
-                ("Auszahlung: Entnahmeplan", "Freie monatliche Anteilsverkäufe (FIFO) oder Dividenden-Entnahme; Restkapital bleibt unbefristet im Markt investiert.", f"Im Modell laufende Entnahme aus Tagesgeld & ETF entlang der Ziel-Aktienquote ({_fmt_pct(allokation.aktienquote_auszahl, 0)} in Methoden A/B); kumulierte laufende Steuern: {_fmt_eur(vap_tot)}, Verkaufssteuern: {_fmt_eur(entn_st_tot)}."),
-                ("Auszahlung: Lebenslange Leibrente", "Kein Versicherungs-Rentenfaktor vorhanden; Langlebigkeitsrisiko trägt der Anleger selbst.", "Nicht anwendbar (höherer Kapitalpuffer oder freiwillige spätere Sofortrente nötig)."),
-                ("Vererbung & Schutz", "ETF-Anteile sind Sondervermögen (geschützt bei Bank-/Fondsinsolvenz); frei vererbbar nach Erbschaftsteuer-Freibeträgen.", "Kein spezieller Pfändungs-/Bürgergeldschutz für gebundene Altersvorsorge; Erben übernehmen die historischen Einstandskurse."),
+                ("Auszahlung: Einmalauszahlung", "Jederzeit vollständig oder teilweise möglich; besteuert wird ausschließlich der verbleibende Gewinn oberhalb von Kaufkurs plus bereits versteuerter Vorabpauschalen.", f"Flacher Satz: effektiv {_fmt_pct(eff_etf_tax_r, 2)} auf den Gewinn – völlig unabhängig von der Höhe der Einmalentnahme (keine ESt-Progressionsspitze!)."),
+                ("Auszahlung: Entnahmeplan", "Freie monatliche Anteilsverkäufe (FIFO); älteste Anteile mit dem höchsten Gewinnanteil werden zuerst verkauft, jüngere später.", f"Im Modell laufende Entnahme aus Tagesgeld & ETF entlang der Ziel-Aktienquote ({_fmt_pct(allokation.aktienquote_auszahl, 0)} in Methoden A/B); kumulierte laufende Steuern: {_fmt_eur(vap_tot)}, Verkaufssteuern: {_fmt_eur(entn_st_tot)}."),
+                ("Auszahlung: Günstigerprüfung & Leibrente", "Liegt dein persönlicher ESt-Satz im Alter unter 25 %, kannst du über § 32d Abs. 6 EStG (Günstigerprüfung) den niedrigeren ESt-Satz statt der Abgeltungssteuer wählen. Eine integrierte Leibrente existiert nicht.", "Im Modell konservativ mit pauschaler Abgeltungssteuer gerechnet (bei geringer gesetzlicher Rente ist die Realität also sogar noch etwas günstiger)."),
+                ("Vererbung & Schutz", "ETF-Anteile sind Sondervermögen (geschützt bei Bank-/Fondsinsolvenz); frei vererbbar nach Erbschaftsteuer-Freibeträgen.", "Kein spezieller Pfändungs-/Bürgergeldschutz; Erben übernehmen die historischen Einstandskurse (latente Steuer geht auf Erben über)."),
             ],
             col_widths=["22%", "39%", "39%"],
+        )
+
+        # Live-Rechenbeispiel 3.2 fuer Freies ETF-Depot
+        entn_bsp = 10_000.0
+        gew_bsp = entn_bsp * gq_etf
+        stpfl_bsp = gew_bsp * (1.0 - steuer.teilfreistellung_depot)
+        st_ohne_pb = stpfl_bsp * steuer.abgeltungssteuer
+        st_mit_pb = max(0.0, stpfl_bsp - steuer.sparer_pauschbetrag_pa) * steuer.abgeltungssteuer
+        est_guenst = berechne_eff_est_satz_alter(steuer, stpfl_bsp, False)
+        guenst_satz = min(steuer.abgeltungssteuer, est_guenst) if steuer.progressiver_est_tarif else steuer.abgeltungssteuer
+
+        st.markdown("#### 3.2 Konkretes Live-Rechenbeispiel: So rechnet das Finanzamt bei deinen Einstellungen")
+        st.markdown(
+            _tax_box_html(
+                "Ansparphase – Jährliche Vorabpauschale (§ 18 InvStG) bei 100.000 Euro ETF-Bestand",
+                f"Bei einem Basiszins von <b>{_fmt_pct(makro.basiszins_vorabpauschale_pa, 1)}</b> berechnet die Depotbank am 1. Januar den Basisertrag: "
+                f"<code>100.000 € × 0,7 × {_fmt_pct(makro.basiszins_vorabpauschale_pa, 1)} = {_fmt_eur(vap100['basisertrag'])}</code> (gedeckelt auf den tatsächlichen Jahresgewinn; bei Verlustjahr = 0 Euro).<br>"
+                f"Davon bleiben <b>{_fmt_pct(steuer.teilfreistellung_depot, 0)} steuerfrei</b> (Aktienfonds-Teilfreistellung) → steuerpflichtig sind <code>{_fmt_eur(vap100['nach_tfs'])}</code>. "
+                f"Nach Abzug deines Sparer-Pauschbetrags (<code>{_fmt_eur(steuer.sparer_pauschbetrag_pa)}</code>) verbleiben <code>{_fmt_eur(vap100['nach_pb'])}</code> → "
+                f"<b>{_fmt_eur2(vap100['steuer_mit_pb'])} Steuer pro Jahr</b> (ohne freien Pauschbetrag: {_fmt_eur2(vap100['steuer_ohne_pb'])}/Jahr). "
+                f"<i>Wichtig:</i> Jede gezahlte Vorabpauschale wird beim späteren Verkauf voll vom steuerpflichtigen Gewinn abgezogen – es entsteht keine Doppelbesteuerung, sondern nur ein Zinseszins-Nachteil durch die vorgezogene Steuerzahlung.",
+            ),
+            unsafe_allow_html=True,
+        )
+        render_doc_table(
+            ["Rechenschritt bei 10.000 Euro Brutto-Verkauf zu Rentenbeginn", "Ohne freien Pauschbetrag", f"Mit vollem Pauschbetrag ({_fmt_eur(steuer.sparer_pauschbetrag_pa)})"],
+            [
+                ("1. Brutto-Verkaufserlös (ETF-Anteile)", _fmt_eur2(entn_bsp), _fmt_eur2(entn_bsp)),
+                ("2. Steuerfreie Anschaffungskosten + angerechnete Vorabpauschalen", f"{_fmt_eur2(entn_bsp - gew_bsp)} ({_fmt_pct(1.0 - gq_etf, 1)})", f"{_fmt_eur2(entn_bsp - gew_bsp)} ({_fmt_pct(1.0 - gq_etf, 1)})"),
+                ("3. Verbleibender Kursgewinn (simulierter Durchschnitt zu Rentenbeginn)", f"{_fmt_eur2(gew_bsp)} ({_fmt_pct(gq_etf, 1)})", f"{_fmt_eur2(gew_bsp)} ({_fmt_pct(gq_etf, 1)})"),
+                (f"4. Abzgl. Aktienfonds-Teilfreistellung ({_fmt_pct(steuer.teilfreistellung_depot, 0)})", f"-{_fmt_eur2(gew_bsp * steuer.teilfreistellung_depot)} → Basis {_fmt_eur2(stpfl_bsp)}", f"-{_fmt_eur2(gew_bsp * steuer.teilfreistellung_depot)} → nach Pauschbetrag {_fmt_eur2(max(0.0, stpfl_bsp - steuer.sparer_pauschbetrag_pa))}"),
+                ("5. Abgeltungssteuer inkl. Soli (ggf. KiSt)", f"{_fmt_eur2(st_ohne_pb)} ({_fmt_pct(steuer.abgeltungssteuer, 3)})", f"{_fmt_eur2(st_mit_pb)} ({_fmt_pct(steuer.abgeltungssteuer, 3)})"),
+                ("6. Netto-Auszahlung & effektive Steuerquote", f"{_fmt_eur2(entn_bsp - st_ohne_pb)} (eff. {_fmt_pct(st_ohne_pb / max(1.0, gew_bsp), 2)} auf Gewinn / {_fmt_pct(st_ohne_pb / entn_bsp, 1)} auf Verkauf)", f"{_fmt_eur2(entn_bsp - st_mit_pb)} (eff. {_fmt_pct(st_mit_pb / entn_bsp, 1)} auf Verkauf)"),
+            ],
+            col_widths=["38%", "31%", "31%"],
+        )
+        render_doc_table(
+            ["Auszahlungsweg (Freies ETF-Depot)", "Steuermechanik", "Effektive Steuer bei deinen Daten", "Praxis-Bewertung"],
+            [
+                ("100 % Einmalauszahlung", "Flache Abgeltungssteuer auf den gesamten noch unversteuerten Gewinn (nach TFS & Pauschbetrag).", f"Maximal {_fmt_pct(eff_etf_tax_r, 2)} auf den Gewinn – keinerlei Progressionseffekt!", "Großer Vorteil gegenüber Schicht-1/AV-Modellen bei großen Einmalausgaben (z. B. Immobilienkauf, Schenkung)."),
+                ("Monatlicher Entnahmeplan (FIFO)", "Älteste Anteile mit höchstem Gewinn werden zuerst verkauft; spätere Entnahmen treffen jüngere Anteile mit geringerer Steuerlast.", f"Im Durchschnitt zu Rentenbeginn ca. {_fmt_pct(st_ohne_pb / entn_bsp, 1)} auf die Brutto-Entnahme (sinkt im Zeitverlauf).", "Sehr hohe Kontrolle; bei kleinem Einkommen greift ggf. Günstigerprüfung (§ 32d Abs. 6 EStG → bis ca. " + _fmt_pct(guenst_satz * (1.0 - steuer.teilfreistellung_depot), 1) + " auf Gewinn)."),
+                ("Nicht-Veranlagungsbescheinigung (NV)", "Falls Gesamteinkommen im Alter unter dem Grundfreibetrag (12.348 Euro real) liegt.", "0,00 % Steuer auf Kapitalerträge (auch oberhalb des Sparer-Pauschbetrags).", "Besonders attraktiv bei vorgezogenem Ruhestand (Privatier-Phase vor Start der gesetzlichen Rente)."),
+            ],
+            col_widths=["22%", "28%", "24%", "26%"],
+        )
+
+        st.markdown("#### 3.3 Steuer-Optimierungen & typische Steuerfallen")
+        _render_two_col_cards(
+            "Legale Steuer-Optimierungen in der Praxis",
+            [
+                "<b>FIFO-Umgehung (3×10-Jahres-Strategie / Teildepotübertrag):</b> Alle 5–10 Jahre einen neuen MSCI-World-ETF (andere ISIN) besparen oder älteste Anteile kostenlos auf ein Zweitdepot übertragen – so verkaufst du im Alter zuerst die jüngsten Anteile und stundest Steuern jahrelang.",
+                "<b>Sparer-Pauschbetrag jedes Jahr ausschöpfen:</b> Solange die Vorabpauschale unter 1.000 Euro (Verheiratete 2.000 Euro) liegt, am Jahresende gezielt Gewinne realisieren und sofort wieder anlegen, um die steuerliche Kostenbasis anzuheben.",
+                "<b>Günstigerprüfung (§ 32d Abs. 6 EStG) nutzen:</b> Im Ruhestand oder bei Sabbaticals prüfen, ob der persönliche ESt-Satz unter 25 % liegt – dann erstattet das Finanzamt die Differenz zur Abgeltungssteuer.",
+            ],
+            "Typische Steuerfallen vermeiden",
+            [
+                "<b>Großes Umschichten kurz vor Rentenbeginn auf einen Schlag:</b> Der Verkauf von 30 % oder 50 % Aktien-ETF auf einmal realisiert die ältesten, gewinnreichsten Tranchen (FIFO) und kostet dauerhaft Zinseszins – besser über Cashflow-Rebalancing steuern.",
+                "<b>Vergessener Freistellungsauftrag:</b> Ohne erteilten Freistellungsauftrag zieht die Bank ab dem 1. Euro Vorabpauschale und Tagesgeldzinsen automatisch 26,375 % (bzw. inkl. KiSt bis ~28 %) ab.",
+                "<b>Häufiges Hin-und-Her-Wechseln von ETFs:</b> Jeder Komplettwechsel in der Ansparphase entspricht einer sofortigen Vollversteuerung aller aufgelaufenen Kursgewinne.",
+            ],
+            right_accent="card-amber",
         )
 
         st.markdown("### 4. Detaillierte Erklärung aller Kostenparameter")
@@ -3765,8 +4124,8 @@ def render_produkt_detailseite(
             ("Monat 1 – Erster Kauf als FIFO-Tranche", f"Deine Start-Sparrate von <b>{_fmt_eur(start_budget_real)}</b> kauft (nach {_fmt_pct(kosten.etf_ordergebuehr_quote, 2)} Ordergebühr) direkt MSCI-World-Anteile zum aktuellen Kurs und wird als eigene steuerliche Kauf-Tranche gespeichert."),
             ("Jeder 1. Januar – Vorabpauschale & Freibetrag", f"Zu Jahresbeginn wird der Sparer-Pauschbetrag ({_fmt_eur(steuer.sparer_pauschbetrag_pa)}) zurückgesetzt. Übersteigt die Vorabpauschale (nach {_fmt_pct(steuer.teilfreistellung_depot, 0)} Teilfreistellung) den Freibetrag, wird die Steuer automatisch aus Tagesgeld oder minimalem Anteilsverkauf beglichen und dem Einstandskurs gutgeschrieben."),
             ("Vor Rentenbeginn – Gleitpfad & Cashflow-Rebalancing (Methoden A/B)", f"Aktiver Plan: {plan_txt} Neue Sparraten fließen vorrangig in den Tagesgeld-Puffer; nur darüber hinausgehende Umschichtungen verkaufen älteste ETF-Tranchen nach FIFO."),
-            (f"Stichtag Rentenbeginn (Jahr {det_anspar_j}) – Verfügbares Vermögen", f"Im deterministischen Szenario stehen brutto <b>{_fmt_eur(rb_b)}</b> und sofort liquidierbar nach Steuern <b>{_fmt_eur(rb_n)}</b> zur Verfügung – ohne Pflicht zur Verrentung."),
-            (f"Auszahlphase (Jahr {det_anspar_j} bis {det_anspar_j + det_entn_j}) – Flexibles Entsparen", f"Monatlich werden <b>{_fmt_eur(ziel_entnahme_real)} netto (real)</b> aus Tagesgeld und FIFO-ETF-Verkäufen entnommen. Da ältere Tranchen die höchsten Gewinne tragen, ist die Steuerlast in den ersten Rentenjahren höher und sinkt später auf jüngere Tranchen ab. Kumulierte Auszahlungen: <b>{_fmt_eur(kum_entn)}</b>."),
+            (f"Stichtag Rentenbeginn (Jahr {det_anspar_j}) – Verfügbares Vermögen", f"Im deterministischen Szenario stehen brutto <b>{_fmt_eur(rb_b)}</b> und sofort liquidierbar nach Steuern <b>{_fmt_eur(rb_n)}</b> zur Verfügung (durchschnittlicher unversteuerter Gewinnanteil: {_fmt_pct(gq_etf, 1)})."),
+            (f"Auszahlphase (Jahr {det_anspar_j} bis {det_anspar_j + det_entn_j}) – Flexibles Entsparen", f"Monatlich werden <b>{_fmt_eur(ziel_entnahme_real)} netto (real)</b> aus Tagesgeld und FIFO-ETF-Verkäufen entnommen. Kumulierte Auszahlungen: <b>{_fmt_eur(kum_entn)}</b>, gezahlte laufende Steuern: <b>{_fmt_eur(vap_tot)}</b>, Verkaufssteuern: <b>{_fmt_eur(entn_st_tot)}</b>."),
             ("Letzter Euro & Nachlass", f"Nach {det_entn_j} Jahren verbleiben <b>{_fmt_eur(rest_n)}</b> netto ({status_txt}). Restanteile bleiben unbegrenzt im Eigentum und gehen im Todesfall vollständig an die Erben über."),
         ])
 
@@ -3809,20 +4168,85 @@ def render_produkt_detailseite(
             col_widths=["20%", "22%", "28%", "30%"],
         )
 
-        st.markdown("### 3. Steuerliche Behandlung über den gesamten Lebenszyklus")
+        st.markdown("### 3. Tiefenanalyse Steuern: Regeln, Live-Rechenbeispiel und Optimierung")
+        st.markdown("#### 3.1 Steuerliche Behandlung über den gesamten Lebenszyklus")
         render_doc_table(
             ["Phase / Thema", "Geförderter Topf (bis 150 Euro/Monat + Zulage)", "Ungeförderter Topf (Überzahlungen + Steuererstattung)"],
             [
-                ("Beiträge (Ansparphase)", f"Sonderausgabenabzug bis zur Fördergrenze (150 Euro/Monat plus 45 Euro Zulage); Steuererstattung im Monat {steuer.steuererstattung_monat} des Folgejahres (anfangs ca. {_fmt_eur(av_erstattung_m1 * 12)}/Jahr).", "Einzahlung aus versteuertem Netto (einschließlich wiederangelegter Steuererstattung); keine erneute Steuerförderung."),
+                ("Beiträge (Ansparphase)", f"Sonderausgabenabzug bis zur Fördergrenze (150 Euro/Monat plus 45 Euro Zulage); Günstigerprüfung führt bei {_fmt_pct(steuer.eff_est_anspar, 1)} Grenzsteuersatz anfangs zu ca. {_fmt_eur(av_erstattung_m1 * 12)}/Jahr Steuererstattung im Monat {steuer.steuererstattung_monat}.", "Einzahlung aus versteuertem Netto (einschließlich wiederangelegter Steuererstattung); keine erneute Steuerförderung."),
                 ("Kapital & Erträge (Ansparphase)", "Vollständig steuerfrei während der Ansparphase: keine Vorabpauschale, keine Abgeltungssteuer auf Dividenden oder Gewinne.", "Ebenfalls steuerfreie Thesaurierung innerhalb des Altersvorsorgedepots ohne Vorabpauschale."),
                 ("Umschichtung / Rebalancing", "100 % steuerfrei – ideal für Gleitpfad-Umschichtungen in Geldmarkt-/Rentenbausteine vor Rentenbeginn.", "100 % steuerfrei – kein FIFO-Steuereffekt beim Umschichten."),
-                ("Renteneintritt & Abschläge", "Förderunschädlicher Bezug im Reformkonzept regulär ab Mindestalter (voraussichtlich Alter 65). Vorzeitige förderschädliche Kündigung führt zur Rückforderung aller Zulagen & Steuervorteile plus Besteuerung der Erträge.", "Bei Entnahme vor Erfüllung der 12/62-Voraussetzungen entfällt die Hälfteregel (volle Ertragsbesteuerung)."),
-                ("Auszahlung: Einmalauszahlung", "Im Reformkonzept voraussichtlich auf maximal 30 % begrenzt; voll einkommensteuerpflichtig.", "Gewinnanteil nach Hälfteregel (50 % des Gewinns zum persönlichen ESt-Satz bei 12/62-Erfüllung; Detailregelung ab 2027 noch offen)."),
-                ("Auszahlung: Auszahlungsplan", f"Geplant bis mindestens Alter 85: 100 % der Auszahlung mit persönlichem ESt-Satz ({steuer_modus_kurz}, aktuell ca. {_fmt_pct(est_eff_alt_av, 1)}).", f"Im Modell nach Hälfteregel: 50 % des Gewinnanteils mit persönlichem ESt-Satz (effektiv ca. {_fmt_pct(eff_av_ungef_tax_r, 2)} auf den Gewinn)."),
+                ("Renteneintritt & förderschädliche Kündigung", "Förderunschädlicher Bezug im Reformkonzept regulär ab Mindestalter (voraussichtlich Alter 65). Vorzeitige förderschädliche Kündigung führt zur Rückforderung aller Zulagen & Steuervorteile plus Besteuerung der Erträge.", "Bei Entnahme vor Erfüllung der 12/62-Voraussetzungen entfällt die Hälfteregel (volle Ertragsbesteuerung)."),
+                ("Auszahlung: Einmalauszahlung", "Im Reformkonzept voraussichtlich auf maximal 30 % begrenzt; voll einkommensteuerpflichtig (Progressionsspitze!).", "Gewinnanteil nach Hälfteregel (50 % des Gewinns zum persönlichen ESt-Satz bei 12/62-Erfüllung; Detailregelung ab 2027 noch offen)."),
+                ("Auszahlung: Auszahlungsplan", f"Geplant bis mindestens Alter 85: 100 % der Auszahlung mit persönlichem ESt-Satz ({steuer_modus_kurz}, aktuell ca. {_fmt_pct(est_eff_alt_av, 1)}).", f"Im Modell nach Hälfteregel: 50 % des Gewinnanteils mit persönlichem ESt-Satz (effektiv ca. {_fmt_pct(eff_av_ungef_tax_r, 2)} auf den Gewinn; keine 15-%-Schicht-3-Teilfreistellung!)."),
                 ("Auszahlung: Lebenslange Leibrente", f"Bei Verrentung (Rentenfaktor {_fmt_num(kosten.av_rentenfaktor_10k, 1)} Euro/10.000 Euro): geförderter Rententeil zu 100 % einkommensteuerpflichtig. Modell-Start-Leibrente (gesamt): {lr_str}.", f"Ungeförderter Rententeil wird bei Leibrente günstig nach Ertragsanteil (§ 22 EStG, {_fmt_pct(ea_ratio, 0)} bei Alter {renten_alter}) besteuert."),
+                ("Immobilien-Entnahme (Wohnförderkonto)", "Falls § 92a EStG übernommen wird: förderunschädliche Entnahme für selbstgenutztes Wohneigentum; fiktives Wohnförderkonto (bisher 2 % p.a.) wird im Alter voll versteuert (Einmalzahlung mit 30 % Nachlass – Liquiditätsfalle beachten!).", "Ungeförderte Anteile unterliegen nicht der Wohnförderkonto-Aufzinsung, sondern nur der regulären Ertragsbesteuerung."),
                 ("Vererbung & Schutz", "Sondervermögen beim Depotanbieter; Vererbung möglich (förderschädliche Auszahlung an Nicht-Hinterbliebene kann Förderrückzahlung auslösen).", "Sondervermögen; frei vererbbar (Erträge unterliegen ggf. der Einkommensteuer beim Empfänger)."),
             ],
             col_widths=["22%", "39%", "39%"],
+        )
+
+        # Live-Rechenbeispiel 3.2 fuer AV komplett
+        entn_bsp = 10_000.0
+        gef_teil = entn_bsp * av_gef_ant
+        ungef_teil = entn_bsp - gef_teil
+        ungef_gew = ungef_teil * gq_avu
+        ungef_stpfl = ungef_gew * steuer.halbeinkuenfte_faktor
+        st_gef = gef_teil * est_eff_alt_av
+        st_ungef = ungef_stpfl * est_eff_alt_av
+        st_av_tot = st_gef + st_ungef
+        est_30_av = berechne_eff_est_satz_alter(steuer, max(1000.0, rb_b_real * 0.30 * (av_gef_ant + (1.0 - av_gef_ant) * gq_avu * 0.5)), False)
+
+        st.markdown("#### 3.2 Konkretes Live-Rechenbeispiel: So rechnet das Finanzamt bei deinen Einstellungen")
+        st.markdown(
+            _tax_box_html(
+                "Ansparphase – 0 Euro Vorabpauschale & Steuererstattung direkt im selben Depot",
+                f"<b>1) Jährliche Förderung (1. Jahr):</b> Auf deinen geförderten Eigenbeitrag (<code>{_fmt_eur2(av_eigen_m1 * 12)}</code>) erhältst du "
+                f"<code>{_fmt_eur2(av_zulage_m1 * 12)}</code> Grundzulage und <b>{_fmt_eur2(av_erstattung_m1 * 12)} Steuererstattung</b>, die zusammen mit "
+                f"<code>{_fmt_eur2(rest_m1 * 12)}</code> Überzahlung direkt in den ungeförderten Topf fließen.<br>"
+                f"<b>2) Steuerstundungs-Vorteil:</b> Auf 100.000 Euro Bestand sparst du gegenüber einem freien ETF-Depot jährlich bis zu "
+                f"<b>{_fmt_eur2(vap100['steuer_ohne_pb'])} Vorabpauschale</b> (mit freiem Pauschbetrag: {_fmt_eur2(vap100['steuer_mit_pb'])}). "
+                f"Achtung: Dafür wirkt die AV-Depotgebühr ({_fmt_pct(kosten.av_depotgebuehr_pa, 2)} = {_fmt_eur(100_000.0 * kosten.av_depotgebuehr_pa)}/Jahr je 100.000 Euro) auf das <i>gesamte</i> Depot!",
+            ),
+            unsafe_allow_html=True,
+        )
+        render_doc_table(
+            ["Rechenschritt bei 10.000 Euro Brutto-Entnahme zu Rentenbeginn", f"Geförderter Topf ({_fmt_pct(av_gef_ant, 0)})", f"Ungeförderter Topf ({_fmt_pct(1.0 - av_gef_ant, 0)})", "AV komplett gesamt"],
+            [
+                ("1. Brutto-Entnahme", _fmt_eur2(gef_teil), _fmt_eur2(ungef_teil), _fmt_eur2(entn_bsp)),
+                ("2. Steuerfreier Kapitalrückfluss (eigene Einzahlungen)", "0,00 Euro (100 % nachgelagert)", f"{_fmt_eur2(ungef_teil - ungef_gew)} (Gewinnanteil {_fmt_pct(gq_avu, 1)})", _fmt_eur2(ungef_teil - ungef_gew)),
+                ("3. Steuerpflichtige Basis (gefördert 100 %, ungefördert 50 % Gewinn)", _fmt_eur2(gef_teil), f"{_fmt_eur2(ungef_stpfl)} (Hälfteregel 50 %)", _fmt_eur2(gef_teil + ungef_stpfl)),
+                ("4. Persönlicher ESt-Satz im Alter", _fmt_pct(est_eff_alt_av, 1), _fmt_pct(est_eff_alt_av, 1), _fmt_pct(est_eff_alt_av, 1)),
+                ("5. Steuerabzug an das Finanzamt", _fmt_eur2(st_gef), _fmt_eur2(st_ungef), _fmt_eur2(st_av_tot)),
+                ("6. Netto-Auszahlung auf deinem Girokonto", _fmt_eur2(gef_teil - st_gef), _fmt_eur2(ungef_teil - st_ungef), f"{_fmt_eur2(entn_bsp - st_av_tot)} (effektiv {_fmt_pct(st_av_tot / entn_bsp, 1)} auf Auszahlung)"),
+            ],
+            col_widths=["31%", "23%", "23%", "23%"],
+        )
+        render_doc_table(
+            ["Auszahlungsweg (AV komplett)", "Bemessungsgrundlage", "Effektiver Steuersatz (Live)", "Einordnung"],
+            [
+                ("30 % Einmalauszahlung zu Rentenbeginn", "Geförderter Teil 100 % + ungeförderter Gewinn 50 % in einem einzigen Steuerjahr.", f"Progressionsspitze auf ca. {_fmt_pct(est_30_av, 1)} ESt auf die steuerpflichtige Basis!", "Nur in einem Jahr ohne Arbeitseinkommen sinnvoll; sonst droht Spitzensteuersatz."),
+                ("Monatlicher Auszahlungsplan (Modell)", "Gleichmäßige jährliche Besteuerung (gefördert 100 %, ungefördert 50 % Gewinn).", f"Effektiv ca. {_fmt_pct(st_av_tot / entn_bsp, 1)} auf die gesamte Auszahlung.", "Glättet die § 32a-Progression optimal über die Rentenjahre."),
+                ("Lebenslange Leibrente", f"Geförderter Teil 100 % ESt; ungeförderter Teil nur Ertragsanteil ({_fmt_pct(ea_ratio, 0)} bei Alter {renten_alter}).", f"Start-Leibrente netto im Modell: {lr_str}.", "Steuerlich besonders günstig für den ungeförderten Anteil, aber abhängig vom Rentenfaktor."),
+            ],
+            col_widths=["22%", "28%", "24%", "26%"],
+        )
+
+        st.markdown("#### 3.3 Steuer-Optimierungen & typische Steuerfallen")
+        _render_two_col_cards(
+            "Legale Steuer-Optimierungen in der Praxis",
+            [
+                "<b>Steuersatz-Arbitrage maximieren:</b> Je größer die Differenz zwischen hohem Grenzsteuersatz im Beruf (z. B. 42 %) und moderatem ESt-Satz in der Rente (z. B. 20–28 %), desto stärker schlägt das AV-Depot das freie Depot.",
+                "<b>Steuerfreies Rebalancing voll nutzen:</b> Ein Gleitpfad von 100 % auf 60–70 % Aktien vor Rentenbeginn ist hier im gesamten Bestand steuerfrei – ein massiver Vorteil gegenüber FIFO im freien Depot.",
+                "<b>Anbieter-Depotgebühr strikt vergleichen:</b> Schon 0,20 % vs. 0,60 % Depotgebühr entscheiden über Zehntausende Euro nach Steuern.",
+            ],
+            "Typische Steuerfallen vermeiden",
+            [
+                "<b>Überzahlungen bei hohem Alters-Steuersatz (> 35 %):</b> Im ungeförderten Topf greift (ohne 15 % TFS) bei 42 % ESt effektiv 21,0 % Steuer auf den Gewinn – höher als 18,46 % im kostenlosen ETF-Depot!",
+                "<b>Immobilien-Entnahme ohne Steuerrücklage:</b> Beim Wohnförderkonto fallen im Alter reale Einkommensteuern an, obwohl die Immobilie kein Cash auszahlt.",
+                "<b>Einzahlungsobergrenzen überschreiten:</b> Gesetzliche Deckelungen (geplant z. B. 6.840 Euro/Jahr) beachten.",
+            ],
+            right_accent="card-amber",
         )
 
         st.markdown("### 4. Detaillierte Erklärung aller Kostenparameter")
@@ -3886,20 +4310,85 @@ def render_produkt_detailseite(
             col_widths=["20%", "22%", "28%", "30%"],
         )
 
-        st.markdown("### 3. Steuerliche Behandlung über den gesamten Lebenszyklus")
+        st.markdown("### 3. Tiefenanalyse Steuern: Regeln, Live-Rechenbeispiel und Optimierung")
+        st.markdown("#### 3.1 Steuerliche Behandlung über den gesamten Lebenszyklus")
         render_doc_table(
             ["Phase / Thema", "Gesetzliche Regelung (Schicht 3, Deutschland)", "Aktuelle Abbildung & Steuersätze im Modell"],
             [
                 ("Beiträge (Ansparphase)", "Aus versteuertem Nettoeinkommen; keine staatlichen Zulagen und kein Sonderausgabenabzug.", "100 % der monatlichen Sparrate fließt ohne Abschluss- oder Beitragsabzüge in den Vertrag."),
-                ("Kapital & Erträge (Ansparphase)", "Steuerfreier Versicherungsmantel: keine jährliche Vorabpauschale, keine laufende Abgeltungssteuer auf Dividenden oder Kursgewinne.", "Voller Zinseszinseffekt ohne jährlichen Steuerabfluss; es wirken nur ETF-TER, Gamma und Stückkosten."),
+                ("Kapital & Erträge (Ansparphase)", "Steuerfreier Versicherungsmantel: keine jährliche Vorabpauschale (§ 18 InvStG gilt nicht!), keine laufende Abgeltungssteuer auf Dividenden oder Kursgewinne.", "Voller Zinseszinseffekt ohne jährlichen Steuerabfluss; es wirken nur ETF-TER, Gamma und Stückkosten."),
                 ("Umschichtung / Ablaufmanagement", "Fondswechsel, jährliches Rebalancing und Ablaufmanagement sind vollständig steuerfrei.", f"Aktiver Gleitpfad ({'aktiv' if allokation.versicherung_ablaufmanagement else 'deaktiviert'}) verursacht 0 Euro Umschichtungssteuer."),
-                ("Renteneintritt & Abschläge", "Für die 12/62-Regel gelten zwingend mindestens 12 Jahre Vertragslaufzeit UND Auszahlung ab vollendetem 62. Lebensjahr. Vorzeitige Kündigung verliert die Hälfteregel (dann Abgeltungssteuer auf 85 % des Gewinns).", "Keine Abschlusskosten-Zillmerung (hoher Rückkaufswert ab Jahr 1); bei vorzeitiger Verrentung sinkt der Rentenfaktor versicherungsmathematisch."),
-                ("Auszahlung: Einmalauszahlung", "Kapitalwahlrecht ab Alter 62 und 12 Jahren: 15 % Teilfreistellung (§ 20 Abs. 1 Nr. 6 Satz 9 EStG), davon 50 % zum persönlichen ESt-Satz (= 42,5 % des Gewinns steuerpflichtig).", f"Bei aktuellem Ruhestands-Tarif ({steuer_modus_kurz}, ca. {_fmt_pct(est_eff_alt_s3, 1)}) greifen effektiv rund {_fmt_pct(eff_s3_gewinn_tax_r, 2)} Steuer auf den Gewinn."),
-                ("Auszahlung: Entnahmeplan / Teilentnahme", "Flexible Teilentnahmen ebenfalls nach der 12/62-Regel (Anbieter verlangen oft Mindestbeträge ab 500–1.000 Euro).", f"Im Modell monatliche Netto-Entnahme mit 12/62-Besteuerung; kumulierte Auszahlungssteuer: {_fmt_eur(entn_st_tot)}."),
-                ("Auszahlung: Lebenslange Leibrente", f"Besteuerung nur auf den gesetzlichen Ertragsanteil (§ 22 EStG: bei Alter {renten_alter} exakt {_fmt_pct(ea_ratio, 0)} der gesamten Bruttorente) mit dem persönlichen ESt-Satz.", f"Effektiv ca. {_fmt_pct(eff_lr_s3_tax_r, 2)} Steuer auf die gesamte Bruttorente. Bei Rentenfaktor {_fmt_num(kosten.s3_netto_rentenfaktor_10k, 1)} Euro/10.000 Euro ergibt sich im Modell eine Start-Leibrente von {lr_str}."),
-                ("Vererbung & Schutz", "Geschützt über den gesetzlichen Sicherungsfonds (Protektor Lebensversicherungs-AG); Bezugsrecht frei festlegbar.", "Todesfallleistung aus dem Versicherungsvertrag ist einkommensteuerfrei (Erbschaftsteuer-Freibeträge bleiben zu beachten)."),
+                ("Renteneintritt & 12/62-Fristverletzung", "Für die 12/62-Regel gelten zwingend: mindestens 12 Jahre Vertragslaufzeit UND Auszahlung ab vollendetem 62. Lebensjahr. Bei früherer Kündigung/Entnahme entfällt die Hälfteregel (dann Abgeltungssteuer auf 85 % des Gewinns = 22,42 % auf den Gewinn!).", "Keine Abschlusskosten-Zillmerung (hoher Rückkaufswert ab Jahr 1); bei vorzeitiger Verrentung sinkt der Rentenfaktor versicherungsmathematisch."),
+                ("Auszahlung: Einmalauszahlung", "Kapitalwahlrecht ab Alter 62 und 12 Jahren: 15 % Teilfreistellung (§ 20 Abs. 1 Nr. 6 Satz 9 EStG), vom Rest 50 % zum persönlichen ESt-Satz (= exakt 42,5 % des Gewinns steuerpflichtig).", f"Bei aktuellem Ruhestands-Tarif ({steuer_modus_kurz}, ca. {_fmt_pct(est_eff_alt_s3, 1)}) greifen effektiv rund {_fmt_pct(eff_s3_gewinn_tax_r, 2)} Steuer auf den Gewinn (Achtung: 100-%-Einmalauszahlung erzeugt Progressionsspitze!)."),
+                ("Auszahlung: Entnahmeplan / Teilentnahme", "Flexible Teilentnahmen ebenfalls nach der 12/62-Regel (Anbieter verlangen oft Mindestbeträge ab 500–1.000 Euro); streckt die steuerpflichtigen Gewinne über viele Jahre.", f"Im Modell monatliche Netto-Entnahme mit 12/62-Besteuerung; kumulierte Auszahlungssteuer: {_fmt_eur(entn_st_tot)}."),
+                ("Auszahlung: Lebenslange Leibrente", f"Besteuerung nur auf den gesetzlichen Ertragsanteil (§ 22 EStG: bei Alter {renten_alter} exakt {_fmt_pct(ea_ratio, 0)} der gesamten Bruttorente; bei Alter 75 nur noch 11 %) mit dem persönlichen ESt-Satz.", f"Effektiv ca. {_fmt_pct(eff_lr_s3_tax_r, 2)} Steuer auf die gesamte Bruttorente! Bei Rentenfaktor {_fmt_num(kosten.s3_netto_rentenfaktor_10k, 1)} Euro/10.000 Euro ergibt sich im Modell eine Start-Leibrente von {lr_str}."),
+                ("Vererbung & Schutz", "Geschützt über den gesetzlichen Sicherungsfonds (Protektor Lebensversicherungs-AG); Bezugsrecht frei festlegbar.", "Todesfallleistung aus dem Versicherungsvertrag ist vollständig einkommensteuerfrei (nur Erbschaftsteuer-Freibeträge gelten)!"),
             ],
             col_widths=["22%", "39%", "39%"],
+        )
+
+        # Live-Rechenbeispiel 3.2 fuer Schicht 3 Nettopolice
+        entn_bsp = 10_000.0
+        gew_s3 = entn_bsp * gq_s3
+        nach_tfs_s3 = gew_s3 * (1.0 - steuer.teilfreistellung_schicht3)
+        stpfl_s3 = nach_tfs_s3 * steuer.halbeinkuenfte_faktor
+        st_s3_bsp = stpfl_s3 * est_eff_alt_s3
+        est_einmal_s3 = berechne_eff_est_satz_alter(steuer, max(1000.0, rb_b_real * gq_s3 * (1.0 - steuer.teilfreistellung_schicht3) * steuer.halbeinkuenfte_faktor), False)
+        eff_einmal_s3 = (1.0 - steuer.teilfreistellung_schicht3) * steuer.halbeinkuenfte_faktor * est_einmal_s3
+
+        st.markdown("#### 3.2 Konkretes Live-Rechenbeispiel: So rechnet das Finanzamt bei deinen Einstellungen")
+        st.markdown(
+            _tax_box_html(
+                "Ansparphase – 0 Euro Vorabpauschale & 12/62-Steuerformel",
+                f"<b>1) Laufender Steuervorteil im Mantel:</b> Bei 100.000 Euro Vertragsguthaben sparst du gegenüber einem freien ETF-Depot jährlich "
+                f"<b>{_fmt_eur2(vap100['steuer_ohne_pb'])} Vorabpauschale</b> (mit freiem Pauschbetrag: {_fmt_eur2(vap100['steuer_mit_pb'])}). "
+                f"Dem stehen laufende Mantelgebühren von <code>{_fmt_pct(kosten.s3_netto_gamma_pa, 2)} Gamma + {_fmt_eur(kosten.s3_netto_stueckkosten_pa)} Stückkosten = "
+                f"{_fmt_eur(100_000.0 * kosten.s3_netto_gamma_pa + kosten.s3_netto_stueckkosten_pa)}/Jahr</code> gegenüber.<br>"
+                f"<b>2) 12/62-Formel (ab Alter 62 & 12 Jahre Laufzeit):</b> "
+                f"<code>Steuerpflichtig = Gewinn × (1 − {_fmt_pct(steuer.teilfreistellung_schicht3, 0)}) × 50 % = 42,5 % × Gewinn</code> → "
+                f"bei deinem aktuellen Alters-ESt-Satz ({_fmt_pct(est_eff_alt_s3, 1)}) ergibt das effektiv <b>{_fmt_pct(eff_s3_gewinn_tax_r, 2)} Steuer auf den Gewinn</b> "
+                f"(zum Vergleich: freies ETF-Depot {_fmt_pct(eff_etf_tax_r, 2)} auf den Gewinn).",
+            ),
+            unsafe_allow_html=True,
+        )
+        render_doc_table(
+            ["Rechenschritt bei 10.000 Euro Brutto-Entnahme zu Rentenbeginn", "Nettopolice (12/62-Regel)", "Vergleich: Vorzeitige Kündigung (< 62 J.)"],
+            [
+                ("1. Brutto-Entnahme aus Vertragsguthaben", _fmt_eur2(entn_bsp), _fmt_eur2(entn_bsp)),
+                ("2. Steuerfreie Rückzahlung der Brutto-Beiträge", f"{_fmt_eur2(entn_bsp - gew_s3)} ({_fmt_pct(1.0 - gq_s3, 1)})", f"{_fmt_eur2(entn_bsp - gew_s3)} ({_fmt_pct(1.0 - gq_s3, 1)})"),
+                ("3. Anteiliger Gewinn (simuliert zu Rentenbeginn)", f"{_fmt_eur2(gew_s3)} ({_fmt_pct(gq_s3, 1)})", f"{_fmt_eur2(gew_s3)} ({_fmt_pct(gq_s3, 1)})"),
+                (f"4. Nach {_fmt_pct(steuer.teilfreistellung_schicht3, 0)} Teilfreistellung (Aktienfonds)", _fmt_eur2(nach_tfs_s3), _fmt_eur2(nach_tfs_s3)),
+                ("5. Steuerpflichtige Basis", f"{_fmt_eur2(stpfl_s3)} (Hälfteregel 50 %)", f"{_fmt_eur2(nach_tfs_s3)} (keine Hälfteregel!)"),
+                ("6. Anzuwendender Steuersatz", f"{_fmt_pct(est_eff_alt_s3, 1)} persönlicher ESt-Satz", f"{_fmt_pct(steuer.abgeltungssteuer, 3)} Abgeltungssteuer"),
+                ("7. Steuerabzug & Netto-Auszahlung", f"Steuer {_fmt_eur2(st_s3_bsp)} → Netto {_fmt_eur2(entn_bsp - st_s3_bsp)} (eff. {_fmt_pct(st_s3_bsp / entn_bsp, 1)} auf Auszahlung)", f"Steuer {_fmt_eur2(nach_tfs_s3 * steuer.abgeltungssteuer)} → Netto {_fmt_eur2(entn_bsp - nach_tfs_s3 * steuer.abgeltungssteuer)}"),
+            ],
+            col_widths=["36%", "32%", "32%"],
+        )
+        render_doc_table(
+            ["Auszahlungsweg (Schicht 3 Nettopolice)", "Steuerliche Bemessungsgrundlage", "Effektiver Steuersatz (Live)", "Einordnung"],
+            [
+                ("100 % Einmalauszahlung ab 62/12", "42,5 % des gesamten Vertragsgewinns in einem einzigen Steuerjahr.", f"Progressionsspitze auf ca. {_fmt_pct(est_einmal_s3, 1)} ESt → effektiv {_fmt_pct(eff_einmal_s3, 2)} auf den Gewinn!", "Meist deutlich ungünstiger als gestaffelte Teilentnahmen über mehrere Kalenderjahre."),
+                ("Monatlicher Entnahmeplan / Teilentnahme", "42,5 % des anteiligen Gewinns je Auszahlung (Hälfteregel).", f"Effektiv {_fmt_pct(eff_s3_gewinn_tax_r, 2)} auf den Gewinn bzw. {_fmt_pct(st_s3_bsp / entn_bsp, 1)} auf die Gesamtauszahlung.", "Ideal zur Nutzung niedriger Progressionsstufen bei weiterlaufender ETF-Rendite."),
+                (f"Lebenslange Leibrente ab Alter {renten_alter}", f"Nur gesetzlicher Ertragsanteil (§ 22 EStG): {_fmt_pct(ea_ratio, 0)} der Bruttorente.", f"Effektiv nur {_fmt_pct(eff_lr_s3_tax_r, 2)} auf die gesamte Bruttorente! Start-Leibrente: {lr_str}.", "Steuerlich unschlagbar – wirtschaftlich aber nur sinnvoll, wenn der Rentenfaktor stimmt."),
+            ],
+            col_widths=["22%", "26%", "26%", "26%"],
+        )
+
+        st.markdown("#### 3.3 Steuer-Optimierungen & typische Steuerfallen")
+        _render_two_col_cards(
+            "Legale Steuer-Optimierungen in der Praxis",
+            [
+                "<b>Stückelung statt Komplett-Auszahlung:</b> Kapitalwahlrecht über 5–15 Kalenderjahre per Teilentnahmen strecken, um im günstigen Bereich der § 32a-Progression zu bleiben statt in den 42-%-Spitzensteuersatz zu springen.",
+                "<b>Kombi-Strategie (Entnahmeplan → späte Verrentung):</b> Erst ab Alter 62 flexibel nach 12/62-Regel entsparen und erst mit 75 Jahren (Ertragsanteil sinkt auf nur <b>11 %</b>!) den Rest verrenten.",
+                "<b>Nachlass-Hebel (Todesfallleistung):</b> Im Todesfall vor Verrentung wird die Leistung einkommensteuerfrei ausgezahlt – selbst hohe aufgelaufene Kursgewinne bleiben ESt-frei (nur Erbschaftsteuer beachten).",
+            ],
+            "Typische Steuerfallen vermeiden",
+            [
+                "<b>12/62-Frist knapp verfehlen:</b> Wer mit 61 Jahren und 11 Monaten oder nach 11 Jahren Laufzeit kündigt, verliert die Hälfteregel komplett und zahlt 22,42 % statt ca. 10–15 % auf den Gewinn.",
+                "<b>Zu hohe Mantelgebühren bei 42 % Alters-ESt:</b> Liegt dein Steuersatz im Alter bei 42 %, beträgt der Gewinnsteuer-Vorteil gegenüber einem freien ETF-Depot nur 0,61 Prozentpunkte (17,85 % vs. 18,46 %) – teure Nettopolicen lohnen sich dann nicht.",
+                "<b>Sparer-Pauschbetrag verfällt bei 12/62:</b> Nach dem Halbeinkünfteverfahren besteuert das Finanzamt über die Einkommensteuererklärung – der 1.000-Euro-Sparer-Pauschbetrag ist darauf nicht anwendbar!",
+            ],
+            right_accent="card-amber",
         )
 
         st.markdown("### 4. Detaillierte Erklärung aller Kostenparameter")
@@ -3920,8 +4409,8 @@ def render_produkt_detailseite(
             ("Monat 1 – Erster Euro ohne Provisionsabzug", f"Deine gesamte Start-Sparrate von <b>{_fmt_eur(start_budget_real)}</b> fließt ohne Alpha- oder Beta-Abzug zu 100 % in deinen ETF innerhalb der Nettopolice."),
             (f"Jahr 1 bis {det_anspar_j} – Steuerfreie Thesaurierung", f"Am 1. Januar werden die fixen Stückkosten (<b>{_fmt_eur(kosten.s3_netto_stueckkosten_pa)}</b>) entnommen; laufend wirken TER ({_fmt_pct(kosten.ter_pa, 2)}) und Gamma ({_fmt_pct(kosten.s3_netto_gamma_pa, 2)}). Keine Vorabpauschale."),
             ("Vor Rentenbeginn – Steuerfreies Ablaufmanagement (Methoden A/B)", f"Aktiver Plan: {plan_txt} Die schrittweise Umschichtung in risikoärmere Bausteine erfolgt vollständig steuerfrei."),
-            (f"Stichtag Rentenbeginn (Jahr {det_anspar_j}) – Wahlrecht", f"Vertragsguthaben brutto: <b>{_fmt_eur(rb_b)}</b> | Netto bei Kapitalabfindung (12/62): <b>{_fmt_eur(rb_n)}</b> | Alternative lebenslange Netto-Leibrente (Ertragsanteil {_fmt_pct(ea_ratio, 0)}): <b>{lr_str}</b>."),
-            (f"Auszahlphase (Jahr {det_anspar_j} bis {det_anspar_j + det_entn_j}) – Entnahmeplan", f"Jeden Monat werden <b>{_fmt_eur(ziel_entnahme_real)} netto (real)</b> entnommen. Auf den anteiligen Gewinn greifen nach 15 % Teilfreistellung und Hälfteregel aktuell effektiv ca. <b>{_fmt_pct(eff_s3_gewinn_tax_r, 2)}</b>. Kumulierte Auszahlungen: <b>{_fmt_eur(kum_entn)}</b>."),
+            (f"Stichtag Rentenbeginn (Jahr {det_anspar_j}) – Wahlrecht", f"Vertragsguthaben brutto: <b>{_fmt_eur(rb_b)}</b> (Gewinnanteil: {_fmt_pct(gq_s3, 1)}) | Netto bei Kapitalabfindung (12/62): <b>{_fmt_eur(rb_n)}</b> | Alternative lebenslange Netto-Leibrente (Ertragsanteil {_fmt_pct(ea_ratio, 0)}): <b>{lr_str}</b>."),
+            (f"Auszahlphase (Jahr {det_anspar_j} bis {det_anspar_j + det_entn_j}) – Entnahmeplan", f"Jeden Monat werden <b>{_fmt_eur(ziel_entnahme_real)} netto (real)</b> entnommen. Auf den anteiligen Gewinn greifen nach 15 % Teilfreistellung und Hälfteregel aktuell effektiv ca. <b>{_fmt_pct(eff_s3_gewinn_tax_r, 2)}</b>. Kumulierte Auszahlungen: <b>{_fmt_eur(kum_entn)}</b>, Auszahlungssteuern: <b>{_fmt_eur(entn_st_tot)}</b>."),
             ("Letzter Euro & Nachlass", f"Nach {det_entn_j} Jahren verbleibt ein Netto-Restvermögen von <b>{_fmt_eur(rest_n)}</b> ({status_txt}). Bei Wahl der Leibrente läuft die Rente stattdessen lebenslang weiter."),
         ])
 
@@ -3974,20 +4463,88 @@ def render_produkt_detailseite(
             col_widths=["20%", "22%", "28%", "30%"],
         )
 
-        st.markdown("### 3. Steuerliche Behandlung über den gesamten Lebenszyklus")
+        st.markdown("### 3. Tiefenanalyse Steuern: Regeln, Live-Rechenbeispiel und Optimierung")
+        st.markdown("#### 3.1 Steuerliche Behandlung über den gesamten Lebenszyklus")
         render_doc_table(
             ["Phase / Thema", "Regelung laut Gesetz & HDI-Bedingungen (HARF22)", "Aktuelle Abbildung & Steuersätze im Modell"],
             [
-                ("Beiträge (Ansparphase)", "Aus versteuertem Nettoeinkommen (Schicht 3); keine Zulagen, kein Sonderausgabenabzug.", f"Von deiner Start-Sparrate ({_fmt_eur(start_budget_real)}) gehen anfangs direkt {_fmt_eur2(beta_m1_det)} Beta + {_fmt_eur2(alpha_m1_det)} Alpha ab → {_fmt_eur2(netto_in_m1_det)} werden investiert."),
-                ("Kapital & Erträge (Ansparphase)", "Steuerfreier Versicherungsmantel: keine Vorabpauschale, keine laufende Abgeltungssteuer auf Ausschüttungen oder Kursgewinne.", f"Keine laufenden Steuern; es wirken TER ({_fmt_pct(ter_h_eff, 2)}) und Gamma ({_fmt_pct(kosten.s3_brutto_gamma_pa, 3)} p.a.)."),
+                ("Beiträge (Ansparphase)", "Aus versteuertem Nettoeinkommen (Schicht 3); keine Zulagen, kein Sonderausgabenabzug. Steuerlicher Lichtblick: Als Anschaffungskosten zählen die vollen gezahlten Bruttobeiträge (inkl. Alpha/Beta), nicht nur der reduzierte Sparanteil.", f"Von deiner Start-Sparrate ({_fmt_eur(start_budget_real)}) gehen anfangs direkt {_fmt_eur2(beta_m1_det)} Beta + {_fmt_eur2(alpha_m1_det)} Alpha ab → {_fmt_eur2(netto_in_m1_det)} werden investiert."),
+                ("Kapital & Erträge (Ansparphase)", "Steuerfreier Versicherungsmantel: keine Vorabpauschale, keine laufende Abgeltungssteuer auf Ausschüttungen oder Kursgewinne.", f"Keine laufenden Steuern; es wirken TER ({_fmt_pct(ter_h_eff, 2)}) und Gamma ({_fmt_pct(kosten.s3_brutto_gamma_pa, 3)} p.a. bis Rentenbeginn)."),
                 ("Umschichtung / Ablaufmanagement", "Bis zu 24 Fondswechsel/Jahr, jährliches Rebalancing und Ablaufmanagement (ab 5 Jahre vor Rentenbeginn) sind bei HDI kostenlos und steuerfrei.", f"Aktiver Gleitpfad ({'aktiv' if allokation.versicherung_ablaufmanagement else 'aus'}) läuft ohne Zwischenbesteuerung."),
-                ("Renteneintritt & Abschläge", "12/62-Steuerprivileg erst ab Alter 62 & 12 Jahren Laufzeit. Vorzeitige Kündigung vor Ablaufphase kostet 98 Euro Stornoabzug (danach 0 Euro) und verliert die Hälfteregel. Vorverlegung des Rentenbeginns senkt den garantierten Rentenfaktor (z. B. von 21,00 auf 18,51 Euro bei Alter 62).", "Modell hält Vertrag bis Rentenbeginn durch (Storno-Verluste bei Frühkündigung sind nicht im Ergebnis enthalten)."),
+                ("Renteneintritt, Abschläge & Kündigung", "12/62-Steuerprivileg erst ab Alter 62 & 12 Jahren Laufzeit. Vorzeitige Kündigung vor Ablaufphase kostet 98 Euro Stornoabzug (danach 0 Euro) und verliert die Hälfteregel (dann Abgeltungssteuer auf 85 % Gewinn = 22,42 %). Vorverlegung des Rentenbeginns senkt den garantierten Rentenfaktor (z. B. von 21,00 auf 18,51 Euro bei Alter 62).", "Modell hält Vertrag bis Rentenbeginn durch (Storno-Verluste bei Frühkündigung sind nicht im Ergebnis enthalten)."),
                 ("Auszahlung: Einmalauszahlung", "Kapitalwahlrecht zu Rentenbeginn (auch als steuerliche Übertragung ganzer Fondsanteile ab 1.000 Euro auf ein Depot); nach 12/62-Regel sind 42,5 % des Gewinns (nach 15 % TFS) einkommensteuerpflichtig.", f"Bei aktuellem Alters-Tarif ({steuer_modus_kurz}, ca. {_fmt_pct(est_eff_alt_s3, 1)}) effektiv rund {_fmt_pct(eff_s3_gewinn_tax_r, 2)} auf den Gewinn oberhalb der eingezahlten Bruttobeiträge."),
                 ("Auszahlung: Entnahmeplan", "Vor Rentenbeginn ab 300 Euro/Monat (Restguthaben min. 1.000 Euro, ab Alter 62 kostenfrei); im flexiblen Rentenbezug Teilentnahmen ab 500 Euro. Besteuerung nach 12/62-Regel.", f"Im Modell monatliche Entnahme inklusive {_fmt_pct(kosten.s3_brutto_auszahlkosten_quote, 2)} Auszahlungskosten und 12/62-Steuer (kumulierte Auszahlungssteuer: {_fmt_eur(entn_st_tot)})."),
-                ("Auszahlung: Leibrente & fondsgeb. Bezug", f"Klassische/rein flexible Leibrente (100 % Sicherungsvermögen): Ertragsanteil (§ 22 EStG, {_fmt_pct(ea_ratio, 0)} bei Alter {renten_alter}), garantierter Rentenfaktor 21,00 Euro/10.000 Euro (inkl. 15 % Sicherheitsabschlag). Sonderfall flexibler fondsgebundener Rentenbezug (50 % Fonds): garantierter Faktor halbiert sich auf 10,50 Euro UND solange Fondsvermögen besteht, greift die 12/62-Regel statt Ertragsanteil.", f"Modell-Start-Leibrente bei Rentenfaktor {_fmt_num(kosten.s3_brutto_rentenfaktor_10k, 1)} Euro (Ertragsanteil {_fmt_pct(ea_ratio, 0)} → effektiv {_fmt_pct(eff_lr_s3_tax_r, 2)} auf Bruttorente): {lr_str}."),
-                ("Vererbung & Schutz", "Gesetzlicher Sicherungsfonds (Protektor Lebensversicherungs-AG). Todesfall vor Rentenbeginn: Maximum aus Fondsguthaben und gezahlten Beiträgen; nach Rentenbeginn (flexibel): verfügbares Guthaben.", "Todesfallleistung einkommensteuerfrei; bei klassischem Rentenbezug nur innerhalb vereinbarter Rentengarantiezeit."),
+                ("Auszahlung: Leibrente vs. fondsgeb. Bezug", f"Klassische/rein flexible Leibrente (100 % Sicherungsvermögen): Ertragsanteil (§ 22 EStG, {_fmt_pct(ea_ratio, 0)} bei Alter {renten_alter}), garantierter Rentenfaktor 21,00 Euro/10.000 Euro (inkl. 15 % Sicherheitsabschlag). WICHTIGER SONDERFALL flexibler fondsgebundener Rentenbezug (50 % Fonds im HDI-Musterangebot): garantierter Faktor halbiert sich auf 10,50 Euro UND solange Fondsvermögen besteht, greift die 12/62-Regel statt des Ertragsanteils!", f"Modell-Start-Leibrente bei Rentenfaktor {_fmt_num(kosten.s3_brutto_rentenfaktor_10k, 1)} Euro (Ertragsanteil {_fmt_pct(ea_ratio, 0)} → effektiv {_fmt_pct(eff_lr_s3_tax_r, 2)} auf Bruttorente): {lr_str}."),
+                ("Vererbung & Schutz", "Gesetzlicher Sicherungsfonds (Protektor Lebensversicherungs-AG). Todesfall vor Rentenbeginn: Maximum aus Fondsguthaben und gezahlten Beiträgen; nach Rentenbeginn (flexibel): verfügbares Guthaben.", "Todesfallleistung ist einkommensteuerfrei (nur Erbschaftsteuer-Freibeträge gelten); bei klassischem Rentenbezug Leistung nur innerhalb der Rentengarantiezeit."),
             ],
             col_widths=["22%", "39%", "39%"],
+        )
+
+        # Live-Rechenbeispiel 3.2 fuer HARF22
+        entn_bsp = 10_000.0
+        ausz_geb_bsp = entn_bsp * kosten.s3_brutto_auszahlkosten_quote
+        brutto_nach_geb = entn_bsp - ausz_geb_bsp
+        gew_h = brutto_nach_geb * gq_s3
+        nach_tfs_h = gew_h * (1.0 - steuer.teilfreistellung_schicht3)
+        stpfl_h = nach_tfs_h * steuer.halbeinkuenfte_faktor
+        st_h_bsp = stpfl_h * est_eff_alt_s3
+        netto_h_bsp = brutto_nach_geb - st_h_bsp
+        est_einmal_h = berechne_eff_est_satz_alter(steuer, max(1000.0, rb_b_real * gq_s3 * (1.0 - steuer.teilfreistellung_schicht3) * steuer.halbeinkuenfte_faktor), False)
+        eff_einmal_h = (1.0 - steuer.teilfreistellung_schicht3) * steuer.halbeinkuenfte_faktor * est_einmal_h
+
+        st.markdown("#### 3.2 Konkretes Live-Rechenbeispiel: So rechnet das Finanzamt bei deinen Einstellungen")
+        st.markdown(
+            _tax_box_html(
+                "Warum der 12/62-Steuervorteil bei der HARF22 die Vertragskosten meist nicht ausgleicht",
+                f"<b>1) Steuerersparnis in der Ansparphase:</b> Genau wie eine Nettopolice spart die HARF22 auf 100.000 Euro Bestand jährlich "
+                f"<b>{_fmt_eur2(vap100['steuer_ohne_pb'])} Vorabpauschale</b> (mit freiem Pauschbetrag: {_fmt_eur2(vap100['steuer_mit_pb'])}).<br>"
+                f"<b>2) Gegenrechnung Ansparkosten (1. Jahr bei {_fmt_eur(start_budget_real)}/Monat):</b> Direkt von deinen {_fmt_eur(start_budget_real * 12)} Jahresbeiträgen "
+                f"gehen <code>{_fmt_eur2(beta_m1_det * 12)}</code> Beta ({_fmt_pct(kosten.s3_brutto_beta_quote, 2)}) + <code>{_fmt_eur2(alpha_m1_det * 12)}</code> Alpha ab = "
+                f"<b>{_fmt_eur2((beta_m1_det + alpha_m1_det) * 12)} sofortiger Kostenabzug</b> im ersten Jahr (nur {_fmt_pct(netto_in_m1_det / max(1.0, start_budget_real), 1)} deines Geldes werden anfangs investiert!).<br>"
+                f"<b>3) Besonderheit bei der steuerlichen Kostenbasis:</b> Da die vollen Bruttobeiträge (inkl. abgezogener Alpha-/Beta-Kosten) als steuerliche Anschaffungskosten zählen, "
+                f"ist der <i>steuerpflichtige Gewinnanteil</i> bei der HARF22 etwas niedriger ({_fmt_pct(gq_s3, 1)}) – dieser kleine Steuereffekt kompensiert den verlorenen Zinseszins aber bei weitem nicht.",
+            ),
+            unsafe_allow_html=True,
+        )
+        render_doc_table(
+            ["Rechenschritt bei 10.000 Euro Brutto-Entnahme zu Rentenbeginn", "HARF22 Entnahmeplan (12/62-Regel)", f"HARF22 Klass. Leibrente (Ertragsanteil {_fmt_pct(ea_ratio, 0)})"],
+            [
+                ("1. Brutto-Abgang aus Vertragsguthaben / Bruttorente", _fmt_eur2(entn_bsp), _fmt_eur2(entn_bsp)),
+                (f"2. Abzgl. Kosten ab Rentenbeginn ({_fmt_pct(kosten.s3_brutto_auszahlkosten_quote, 2)})", f"-{_fmt_eur2(ausz_geb_bsp)} → {_fmt_eur2(brutto_nach_geb)}", "Bereits im garantierten Rentenfaktor (21,00 €) einkalkuliert"),
+                ("3. Steuerfreie Beitrags-Rückzahlung / Kapitalanteil", f"{_fmt_eur2(brutto_nach_geb - gew_h)} ({_fmt_pct(1.0 - gq_s3, 1)})", f"{_fmt_eur2(entn_bsp * (1.0 - ea_ratio))} ({_fmt_pct(1.0 - ea_ratio, 0)} steuerfrei)"),
+                ("4. Steuerpflichtige Bemessungsgrundlage", f"{_fmt_eur2(stpfl_h)} (42,5 % vom Gewinn {_fmt_eur2(gew_h)})", f"{_fmt_eur2(entn_bsp * ea_ratio)} (Ertragsanteil {_fmt_pct(ea_ratio, 0)})"),
+                ("5. Persönlicher ESt-Satz im Alter", _fmt_pct(est_eff_alt_s3, 1), _fmt_pct(est_eff_alt_s3, 1)),
+                ("6. Steuerabzug an das Finanzamt", _fmt_eur2(st_h_bsp), _fmt_eur2(entn_bsp * ea_ratio * est_eff_alt_s3)),
+                ("7. Netto-Auszahlung auf deinem Girokonto", f"{_fmt_eur2(netto_h_bsp)} (Steuer + Gebühr: {_fmt_pct((entn_bsp - netto_h_bsp) / entn_bsp, 1)})", f"{_fmt_eur2(entn_bsp * (1.0 - eff_lr_s3_tax_r))} (Steuer: {_fmt_pct(eff_lr_s3_tax_r, 2)} auf Bruttorente)"),
+            ],
+            col_widths=["34%", "33%", "33%"],
+        )
+        render_doc_table(
+            ["Auszahlungsweg (HARF22)", "Steuerliche Regelung", "Effektiver Satz (Live)", "Wirtschaftlicher Haken / Potenzial"],
+            [
+                ("100 % Einmalauszahlung ab 62/12", "42,5 % des gesamten Gewinns mit persönlicher ESt im Auszahlungsjahr.", f"Progressionsspitze ~{_fmt_pct(est_einmal_h, 1)} ESt → {_fmt_pct(eff_einmal_h, 2)} auf Gewinn.", "Vermeidet das niedrige Sicherungsvermögen, löst aber hohe ESt-Progression aus."),
+                ("Entnahmeplan (ab 62 kostenfrei)", "42,5 % des anteiligen Gewinns je Auszahlung (12/62-Regel).", f"Ca. {_fmt_pct(eff_s3_gewinn_tax_r, 2)} auf Gewinn / {_fmt_pct(st_h_bsp / entn_bsp, 1)} Steuer auf Auszahlung.", "Kapital bleibt im ETF investiert und voll vererbbar; beste Brücke bis zu einer späten Verrentung."),
+                (f"Klassische / rein flexible Leibrente (100 % Sicherungsverm.)", f"Ertragsanteil § 22 EStG ({_fmt_pct(ea_ratio, 0)} bei Alter {renten_alter}).", f"Nur {_fmt_pct(eff_lr_s3_tax_r, 2)} auf die gesamte Bruttorente! Start-Leibrente: {lr_str}.", "Steuerlich minimal, aber Kapital verlässt den Aktienmarkt (garantierter Faktor nur 21,00 €, 0,25 % Rechnungszins)."),
+                ("Flexibler fondsgebundener Rentenbezug (50 % Fonds)", "Solange Fondsvermögen besteht: 12/62-Regel! Erst nach Aufbrauch des Fonds greift der Ertragsanteil.", f"Anfangs ~{_fmt_pct(eff_s3_gewinn_tax_r, 2)} auf Gewinn (kein Ertragsanteil-Vorteil zu Beginn!).", "Garantierter Rentenfaktor halbiert sich auf 10,50 € gesamt; Rentenbezugsfonds kostet 0,47–0,62 % p.a."),
+            ],
+            col_widths=["22%", "26%", "24%", "28%"],
+        )
+
+        st.markdown("#### 3.3 Steuer- & Kosten-Optimierungen für Bestandskunden vs. typische Fallen")
+        _render_two_col_cards(
+            "Was sich bei laufender HARF22 optimieren lässt",
+            [
+                "<b>Günstigsten ETF im HDI-Mantel wählen:</b> Wechsel (24×/Jahr kostenlos & steuerfrei!) auf den Amundi Prime Global (0,04 % TER) statt aktiver Fonds (1,5–2,4 % TER).",
+                "<b>Beitragsdynamik kritisch prüfen / ablehnen:</b> Bei HDI verlierst du trotz Widerspruch nie das Dynamik-Recht – das Ablehnen teurer Dynamiken verhindert immer neue 2,50-%-Alpha- und 11-%-Beta-Abzüge.",
+                "<b>Steuer-Kombi im Alter:</b> Erst über den ab Alter 62 kostenfreien Entnahmeplan (12/62-Regel) flexibel aus dem ETF entsparen und erst spät (z. B. Alter 75 mit 11 % Ertragsanteil) einen Rest verrenten.",
+            ],
+            "Typische Steuer- & Kostenfallen vermeiden",
+            [
+                "<b>Keine Sonderzuzahlungen leisten:</b> Auf Zuzahlungen erhebt HDI 5,00 % Abschluss- plus 1,00 % Verwaltungskosten (= 6,00 % sofort weg) – im freien ETF-Depot zahlst du 0,00 %.",
+                "<b>Irrglaube „Ertragsanteil im fondsgebundenen Bezug“:</b> Im voreingestellten 50-%-fondsgebundenen Rentenbezug gilt der günstige Ertragsanteil anfangs gar nicht, sondern die 12/62-Regel.",
+                "<b>Vorzeitige Kündigung vor Alter 62 / 12 Jahren:</b> Kostet 98 Euro Stornoabzug, zerstört die bereits bezahlten Abschlusskosten UND verliert die 12/62-Hälfteregel (dann Beitragsfreistellung ab 1.000 Euro Guthaben prüfen!).",
+            ],
+            right_accent="card-amber",
         )
 
         st.markdown("### 4. Detaillierte Erklärung aller Kostenparameter (HDI CleverInvest HARF22)")
@@ -4012,8 +4569,8 @@ def render_produkt_detailseite(
             ("Monat 1 – Erster Beitrag nach Zillmerung & Verwaltungskosten", f"Von <b>{_fmt_eur(start_budget_real)}</b> fließen <b>{_fmt_eur2(beta_m1_det)}</b> laufende Beitragskosten (Beta) und <b>{_fmt_eur2(alpha_m1_det)}</b> anteilige Abschlusskosten (Alpha) ab; netto arbeiten im ersten Monat <b>{_fmt_eur2(netto_in_m1_det)}</b> im ETF."),
             (f"Jahre 1 bis 5 vs. Jahre 6 bis {det_anspar_j} – Dynamik & laufendes Gamma", f"Nach {kosten.s3_brutto_alpha_monate} Monaten endet die Anfangs-Zillmerung; jede weitere Beitragsdynamik startet jedoch eine neue Alpha-Tranche ({'aktiv' if kosten.s3_brutto_alpha_auf_dynamik else 'deaktiviert'}). Durchgehend fallen {_fmt_pct(kosten.s3_brutto_beta_quote, 2)} Beta, {_fmt_pct(kosten.s3_brutto_gamma_pa, 3)} Gamma und {_fmt_pct(ter_h_eff, 2)} TER an – dafür 0 Euro Vorabpauschale."),
             ("Ab 5 Jahre vor Rentenbeginn – Ablaufmanagement (Methoden A/B)", f"Aktiver Plan: {plan_txt} HDI schichtet monatlich kostenlos und steuerfrei in einen sicherheitsorientierten Zielfonds um."),
-            (f"Stichtag Rentenbeginn (Jahr {det_anspar_j}) – Kapitalwahlrecht oder Verrentung", f"Fondsguthaben brutto: <b>{_fmt_eur(rb_b)}</b> | Netto bei Kapitalabfindung (12/62): <b>{_fmt_eur(rb_n)}</b> | Garantierte Start-Leibrente (Faktor {_fmt_num(kosten.s3_brutto_rentenfaktor_10k, 1)} Euro, Ertragsanteil {_fmt_pct(ea_ratio, 0)}): <b>{lr_str}</b>."),
-            (f"Auszahlphase (Jahr {det_anspar_j} bis {det_anspar_j + det_entn_j}) – Laufender Bezug", f"Im Entnahmemodell werden monatlich <b>{_fmt_eur(ziel_entnahme_real)} netto (real)</b> ausgezahlt; pro Auszahlung wirken {_fmt_pct(kosten.s3_brutto_auszahlkosten_quote, 2)} Rentenkosten sowie die 12/62-Gewinnsteuer (ca. {_fmt_pct(eff_s3_gewinn_tax_r, 2)}). Kumulierte Netto-Auszahlungen: <b>{_fmt_eur(kum_entn)}</b>."),
+            (f"Stichtag Rentenbeginn (Jahr {det_anspar_j}) – Kapitalwahlrecht oder Verrentung", f"Fondsguthaben brutto: <b>{_fmt_eur(rb_b)}</b> (Gewinnanteil: {_fmt_pct(gq_s3, 1)}) | Netto bei Kapitalabfindung (12/62): <b>{_fmt_eur(rb_n)}</b> | Garantierte Start-Leibrente (Faktor {_fmt_num(kosten.s3_brutto_rentenfaktor_10k, 1)} Euro, Ertragsanteil {_fmt_pct(ea_ratio, 0)}): <b>{lr_str}</b>."),
+            (f"Auszahlphase (Jahr {det_anspar_j} bis {det_anspar_j + det_entn_j}) – Laufender Bezug", f"Im Entnahmemodell werden monatlich <b>{_fmt_eur(ziel_entnahme_real)} netto (real)</b> ausgezahlt; pro Auszahlung wirken {_fmt_pct(kosten.s3_brutto_auszahlkosten_quote, 2)} Rentenkosten sowie die 12/62-Gewinnsteuer (ca. {_fmt_pct(eff_s3_gewinn_tax_r, 2)}). Kumulierte Netto-Auszahlungen: <b>{_fmt_eur(kum_entn)}</b>, Auszahlungssteuern: <b>{_fmt_eur(entn_st_tot)}</b>."),
             ("Letzter Euro & Todesfall", f"Am Ende der {det_entn_j} Jahre verbleiben <b>{_fmt_eur(rest_n)}</b> netto ({status_txt}). Bei Wahl der lebenslangen Leibrente übernimmt ab Aufbrauch des verfügbaren Guthabens die Langlebigkeitsreserve – im Todesfall entfällt dann allerdings ein Restguthaben."),
         ])
 
@@ -4067,14 +4624,43 @@ def main() -> None:
         st.caption(f"Resultierende Anspardauer Methode B: {int(boot_renten_alter) - int(boot_start_alter)} Jahre")
         boot_end_alter = st.slider("Endalter für Langlebigkeitstest (Jahre)", max(75, int(boot_renten_alter) + 5), 110, 100, 1)
         boot_n_pfade = st.slider("Anzahl der Bootstrap-Pfade", 50, 500, 150, 25)
-        boot_block_m = st.slider("Blocklänge (Monate)", 12, 60, 36, 6)
+        boot_stationaer = st.checkbox(
+            "Stationärer zirkulärer Block-Bootstrap (Politis & Romano)", value=True,
+            help="Geometrisch zufällige Blocklängen ohne Randverzerrung – erhält Crash- und Volatilitätscluster organisch ohne künstliche 36-Monats-Nähte.",
+        )
+        boot_block_m = st.slider("Mittlere Blocklänge (Monate)", 12, 60, 36, 6)
         boot_drift_daempfung_pct = st.slider(
             "Konservative Rendite-Dämpfung (Prozentpunkte p.a.)", 0.0, 3.5, 1.5, 0.25,
             help="Reduziert den historischen Rückenwind (1972–2023) für realistischere Zukunftspfade.",
         )
+        boot_drift_unsich_pct = st.slider(
+            "Langfristige Rendite-Unsicherheit je Pfad (Prozentpunkte p.a.)", 0.0, 2.0, 0.75, 0.25,
+            help="Bayesianische Parameter-Unsicherheit: Jeder Pfad zieht seinen eigenen Langfrist-Drift, sodass auch schwache Dekaden realistisch vorkommen.",
+        )
         boot_mean_reversion = st.checkbox(
-            "Bewertungskorridor (Mean-Reversion) aktivieren", value=True,
-            help="Verhindert unrealistische 16–100-Mio-Euro-Ausreißer durch zufällige 75-Jahres-Bullenmarkt-Verkettungen.",
+            "Asymmetrischer Bewertungskorridor (Blasen-Bremse)", value=True,
+            help="Bremst extreme Übertreibungen (> +30 % Log-Trend), lässt Krisen und verlorene Jahrzehnte aber bewusst weitgehend ungedämpft.",
+        )
+        boot_fx_aktiv = st.checkbox(
+            "USD/EUR-Wechselkursrisiko simulieren (Euro-Anleger)", value=True,
+            help="Bildet realistische EUR/USD-Schwankungen (Mean-Reverting OU-Prozess) zusätzlich zum USD-MSCI-World ab.",
+        )
+        boot_fx_vola_pct = st.slider(
+            "Wechselkurs-Volatilität EUR/USD (Prozent p.a.)", 0.0, 15.0, 8.5, 0.5,
+            disabled=not boot_fx_aktiv,
+        )
+        boot_makro_kopplung = st.checkbox(
+            "Aktien-Inflations-Zins-Kopplung (Stagflations-Realismus)", value=True,
+            help="Koppelt schwache Börsenjahre leicht negativ an Inflationsschocks und Notenbank-Zinszyklen (wirkt bei aktiven Makro-Zyklen).",
+        )
+        boot_stresstest = st.selectbox(
+            "Optionaler Rentenstart-Stresstest (Sequence-of-Returns)",
+            [
+                "Kein künstlicher Schock",
+                "-30 % Crash im 1. Rentenjahr",
+                "Verlorenes Jahrzehnt ab Rentenbeginn",
+            ],
+            index=0,
         )
         boot_seed = st.number_input("Zufalls-Seed für Reproduzierbarkeit", value=42, step=1)
 
@@ -4208,8 +4794,14 @@ def main() -> None:
         versicherung_ablaufmanagement=bool(vers_ablaufmanagement),
     )
     kalibrierung = BootstrapKalibrierung(
+        stationaerer_block_bootstrap=bool(boot_stationaer),
         drift_daempfung_pa=boot_drift_daempfung_pct / 100.0,
+        drift_unsicherheit_pa=boot_drift_unsich_pct / 100.0,
         mean_reversion_aktiv=bool(boot_mean_reversion),
+        fx_risiko_aktiv=bool(boot_fx_aktiv),
+        fx_vola_pa=boot_fx_vola_pct / 100.0,
+        makro_aktien_kopplung=bool(boot_makro_kopplung),
+        rentenstart_stresstest=str(boot_stresstest),
     )
     steuer = SteuerParameter(
         steuersatz_anspar=st_anspar_pct / 100.0,
@@ -4315,7 +4907,13 @@ def main() -> None:
         ("Makro-Zyklen: Dynamisch" if dyn_makro_aktiv else "Makro-Zyklen: Konstant", dyn_makro_aktiv),
         (f"ESt im Alter: Progressiv (§ 32a über {sonst_einkommen_real:,.0f} Euro)".replace(",", ".") if prog_est_aktiv else f"ESt im Alter: Flach ({st_alter_pct} %)", prog_est_aktiv),
         (f"Steuerreform-Stresstest: Aktiv ab Jahr {reform_ab_jahr}" if reform_aktiv else "Steuerreform-Stresstest: Aus", reform_aktiv),
-        (f"Bootstrap: -{boot_drift_daempfung_pct:.2f} % Dämpfung" + (" + Mean-Reversion" if boot_mean_reversion else ""), boot_drift_daempfung_pct > 0 or boot_mean_reversion),
+        (
+            f"Bootstrap: {'Stationär' if boot_stationaer else 'Fix-Block'} | -{boot_drift_daempfung_pct:.2f} % Drift"
+            + (f" ±{boot_drift_unsich_pct:.2f} %" if boot_drift_unsich_pct > 0 else "")
+            + (" | FX" if boot_fx_aktiv else "")
+            + (f" | {boot_stresstest}" if not boot_stresstest.startswith("Kein") else ""),
+            True,
+        ),
     ]
     badge_html = "".join(f'<span class="status-badge {"active" if act else ""}">{txt}</span>' for txt, act in badges)
     st.markdown(f'<div class="badge-row">{badge_html}</div>', unsafe_allow_html=True)
@@ -4571,16 +5169,47 @@ def main() -> None:
     # REITER 3: METHODE B – BLOCK-BOOTSTRAP
     # =========================================================================
     with tab_boot:
+        diag = boot_data["diagnostik"]
         st.markdown(
             _step_html(
-                f"Methode B: Kalibrierter Block-Bootstrap von Alter {boot_start_alter} bis Alter {boot_end_alter} ({int(boot_renten_alter) - int(boot_start_alter)} J. Anspar + {int(boot_end_alter) - int(boot_renten_alter)} J. Entnahme)",
+                f"Methode B: Realistischer Block-Bootstrap von Alter {boot_start_alter} bis Alter {boot_end_alter} ({int(boot_renten_alter) - int(boot_start_alter)} J. Anspar + {int(boot_end_alter) - int(boot_renten_alter)} J. Entnahme)",
                 f"<b>Aktiver Umschichtungsplan:</b> {plan_txt}<br>"
-                f"<b>Bootstrap-Kalibrierung (links unter Punkt 1 anpassbar):</b> {boot_n_pfade} Pfade aus "
-                f"<b>{boot_block_m}-Monats-Blöcken</b> | Rendite-Dämpfung: <b>-{boot_drift_daempfung_pct:.2f} Prozentpunkte p.a.</b> | "
-                f"Bewertungskorridor (Mean-Reversion): <b>{'Aktiv' if boot_mean_reversion else 'Deaktiviert'}</b>.".replace(".", ","),
+                f"<b>Bootstrap-Motor (Punkt 1 links):</b> {boot_n_pfade} Pfade | "
+                f"<b>{'Stationärer zirkulärer Bootstrap' if boot_stationaer else 'Zirkulärer Fix-Block-Bootstrap'}</b> (Ø {boot_block_m} Monate) | "
+                f"Drift-Dämpfung: <b>-{_fmt_num(boot_drift_daempfung_pct, 2)} % p.a.</b> | "
+                f"Parameter-Unsicherheit: <b>±{_fmt_num(boot_drift_unsich_pct, 2)} % p.a.</b> | "
+                f"Asymmetrische Blasen-Bremse: <b>{'Aktiv' if boot_mean_reversion else 'Aus'}</b> | "
+                f"USD/EUR-FX-Risiko: <b>{'Aktiv (' + _fmt_num(boot_fx_vola_pct, 1) + ' % p.a.)' if boot_fx_aktiv else 'Aus'}</b> | "
+                f"Stresstest: <b>{boot_stresstest}</b>.",
             ),
             unsafe_allow_html=True,
         )
+        _render_kpi_grid([
+            (
+                "Simulierte Aktien-Jahresrendite (Median)",
+                f"{_fmt_num(diag['cagr_nom_med'], 2)} % p.a. nominal",
+                f"Real: {_fmt_num(diag['cagr_real_med'], 2)} % p.a. | 10.–90. Perzentil: {_fmt_num(diag['cagr_nom_p10'], 1)} % bis {_fmt_num(diag['cagr_nom_p90'], 1)} %",
+                True,
+            ),
+            (
+                "Simulierte Volatilität (Median)",
+                f"{_fmt_num(diag['vola_med'], 1)} % p.a.",
+                "Inklusive Volatilitäts-Clustern" + (" und EUR/USD-Schwankungen" if boot_fx_aktiv else " (reine USD-Kursreihe)"),
+                False,
+            ),
+            (
+                "Maximaler Crash (Drawdown) je Pfad",
+                f"{_fmt_num(diag['max_dd_med'], 1)} % (Median)",
+                f"Schwerste 10 % der Pfade: {_fmt_num(diag['max_dd_p10'], 1)} % oder tiefer",
+                False,
+            ),
+            (
+                "Verlorene Jahrzehnte (10 J. real < 0 %)",
+                f"{_fmt_num(diag['lost_decade_pct'], 1)} % aller 10-J.-Fenster",
+                "Anteil rollierender 10-Jahres-Zeiträume mit negativem Realertrag über alle Pfade",
+                False,
+            ),
+        ])
 
         st.header(f"1. Vergleich der Schwankungsbreite aller Strategien ({darstellung})")
         st.plotly_chart(
@@ -4773,9 +5402,14 @@ def main() -> None:
                     f"Simuliert eine künftige Anhebung der Abgeltungssteuer auf {reform_abg_pct:.1f} % sowie +{reform_est_zuschlag_pct:.1f} Prozentpunkte auf die Einkommensteuer.".replace(".", ","),
                 ),
                 (
-                    "Kalibrierter Block-Bootstrap (Methode B)",
-                    f"-{boot_drift_daempfung_pct:.2f} % Drift" + (" + Mean-Reversion" if boot_mean_reversion else ""),
-                    "Dämpft den außergewöhnlichen historischen 1972–2023-Rückenwind und begrenzt unrealistische 16–100-Mio-Euro-Ausreißer, ohne Crash-Risiken abzuschwächen.",
+                    "Realistischer Block-Bootstrap (Methode B)",
+                    ("Stationär" if boot_stationaer else "Fix-Block") + f", -{_fmt_num(boot_drift_daempfung_pct, 2)} % Drift ±{_fmt_num(boot_drift_unsich_pct, 2)} %",
+                    "Zirkulärer stationärer Block-Bootstrap nach Politis & Romano (1994) ohne Randverzerrung, ergänzt um pfad-individuelle Drift-Unsicherheit, asymmetrische Blasen-Bremse (lässt Krisen bestehen) und optionalen Rentenstart-Stresstest.",
+                ),
+                (
+                    "USD/EUR-Wechselkursrisiko & Makro-Kopplung (Methode B)",
+                    f"FX {'Aktiv (' + _fmt_num(boot_fx_vola_pct, 1) + ' %)' if boot_fx_aktiv else 'Aus'} | Kopplung {'Aktiv' if boot_makro_kopplung else 'Aus'}",
+                    "Simuliert EUR/USD-Schwankungen über einen langfristig mittelwert-rückkehrenden Ornstein-Uhlenbeck-Prozess (inkl. leichter Safe-Haven-Korrelation) und koppelt schlechte Börsenjahre an Inflations- und Zinszyklen.",
                 ),
             ],
             col_widths=["28%", "18%", "54%"],
@@ -4785,7 +5419,7 @@ def main() -> None:
         render_doc_table(
             ["Bereich", "Verbleibende Vereinfachung"],
             [
-                ("Währungsrisiko zwischen US-Dollar und Euro", "Die Ursprungsdatei notiert in US-Dollar; historische Wechselkursschwankungen zum Euro beziehungsweise zur D-Mark fehlen."),
+                ("Währungsrisiko zwischen US-Dollar und Euro", "In Methode B optional über einen realistischen EUR/USD-Prozess modelliert; in Methode A (exakte historische Fenster) notiert die Ursprungsdatei unverändert in US-Dollar."),
                 ("Keine individuellen Sterbetafeln", "Die Auszahlphase läuft bis zum eingestellten Endalter ohne individuelle Sterbewahrscheinlichkeiten."),
                 ("Vereinfachte gesetzliche Rente", "Sonstiges Alterseinkommen dient nur zur korrekten Einordnung in den Einkommensteuertarif (§ 32a EStG), wird aber nicht als separate Auszahlungsquelle im Kapitalstock geführt."),
                 ("Einzelnes ETF-Wertpapier ohne Teildepot-Trick", "Im freien ETF-Depot wird strikt First-In, First-Out auf einem einzigen Fonds gerechnet; reale steuerliche Optimierungen über mehrere ETFs sind nicht modelliert."),
