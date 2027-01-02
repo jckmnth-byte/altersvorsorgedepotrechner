@@ -20,7 +20,7 @@ import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_EXCEL = BASE_DIR / "msci_world_timeseries.xlsx"
-CACHE_VERSION = "v21_einheitlich_alter_scatter_ohne_methode_a"
+CACHE_VERSION = "v22_gleichungs_schnellrechner_1_und_2_ziele"
 
 # Gesetzliche Ertragsanteilstabelle (§ 22 Nr. 1 Satz 3 Buchst. a Doppelbuchst. bb EStG)
 ERTRAGSANTEIL_TABELLE: Dict[int, float] = {
@@ -66,6 +66,51 @@ PLOTLY_MARKERS: Dict[str, str] = {
     "Altersvorsorgedepot komplett": "diamond",
     "Schicht 3 Nettopolice": "triangle-up",
     "HARF22 Bruttopolice": "x",
+}
+
+SCHNELLRECHNER_VAR_ORDER: List[str] = ["rente", "sparrate", "rest", "entnahme", "anspar"]
+
+SCHNELLRECHNER_VARS: Dict[str, Dict[str, Any]] = {
+    "rente": {
+        "label": "Monatliche Netto-Rente (€/M., real)",
+        "kurz": "Monatliche Netto-Rente",
+        "einheit_real": "€/M. (real)",
+        "einheit_nom": "€/M. (nom. Start)",
+        "besser": "hoch",
+        "help": "Gewünschte bzw. erreichbare monatliche Zusatzrente nach Steuern in heutiger Kaufkraft.",
+    },
+    "sparrate": {
+        "label": "Monatliche Start-Sparrate (€/M., real)",
+        "kurz": "Start-Sparrate",
+        "einheit_real": "€/M. (real)",
+        "einheit_nom": "€/M. (Start)",
+        "besser": "niedrig",
+        "help": "Monatliche Eigen-Einzahlung zu Beginn des Sparplans in heutiger Kaufkraft.",
+    },
+    "rest": {
+        "label": "Ziel-Restvermögen am Ende (€, real)",
+        "kurz": "Restvermögen am Ende",
+        "einheit_real": "€ (real)",
+        "einheit_nom": "€ (nominal)",
+        "besser": "hoch",
+        "help": "Netto-Kapital nach latenten Steuern, das am Ende der Auszahlungsdauer noch übrig sein soll (0 € = vollständiger Kapitalverzehr).",
+    },
+    "entnahme": {
+        "label": "Auszahlungsdauer / Rentenbezugszeit (Jahre)",
+        "kurz": "Auszahlungsdauer",
+        "einheit_real": "Jahre",
+        "einheit_nom": "Jahre",
+        "besser": "hoch",
+        "help": "Wie viele Jahre im Ruhestand die monatliche Wunschrente bezogen wird (bestimmt zusammen mit dem Rentenbeginn das Endalter).",
+    },
+    "anspar": {
+        "label": "Anspardauer bis Rentenbeginn (Jahre)",
+        "kurz": "Anspardauer",
+        "einheit_real": "Jahre",
+        "einheit_nom": "Jahre",
+        "besser": "niedrig",
+        "help": "Wie viele Jahre ab Startalter eingezahlt wird, bevor der Rentenbezug startet (Startalter + Anspardauer = Renteneintrittsalter).",
+    },
 }
 
 PLOTLY_CONFIG: Dict[str, object] = {
@@ -706,6 +751,43 @@ CUSTOM_CSS = """
 
     .chart-guide b {
         color: #E2E8F0;
+    }
+
+    .sr-target-box {
+        background-color: #0D2629;
+        border: 1px dashed #14B8A6;
+        border-radius: 8px;
+        padding: 0.55rem 0.72rem;
+        margin-top: 0.15rem;
+        min-height: 76px;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+    }
+
+    .sr-target-box.sr-t2 {
+        background-color: #102038;
+        border-color: #38BDF8;
+    }
+
+    .sr-target-k {
+        font-size: 0.74rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: #5EEAD4;
+        margin-bottom: 0.15rem;
+    }
+
+    .sr-target-box.sr-t2 .sr-target-k {
+        color: #7DD3FC;
+    }
+
+    .sr-target-v {
+        font-size: 0.88rem;
+        font-weight: 650;
+        color: #F8FAFC;
+        line-height: 1.3;
     }
 </style>
 """
@@ -2951,6 +3033,601 @@ def berechne_deterministischen_zielrechner(
         "infl_start": infl_start,
         "infl_ende": infl_ende,
         "ist_deterministisch": True,
+    }
+
+
+def _simuliere_det_einzel(
+    strat: str,
+    feste_rendite_pa: float,
+    anspar_j: int,
+    entn_j: int,
+    start_alter: int,
+    sparrate_real: float,
+    rente_real: float,
+    makro: MakroParameter,
+    steuer: SteuerParameter,
+    kosten: ProduktKosten,
+    auszahlung: AuszahlungsOptionen,
+    record_monthly_full: bool = False,
+) -> Dict[str, Any]:
+    aj = max(1, int(anspar_j))
+    ej = max(1, int(entn_j))
+    n_anspar_m = aj * 12
+    n_tot_m = (aj + ej) * 12
+    m_idx = np.arange(n_tot_m + 1, dtype=np.int64)
+    p_arr = 100.0 * ((1.0 + feste_rendite_pa) ** (m_idx / 12.0))
+    y_arr = 2026 + (m_idx // 12)
+    mo_arr = 1 + (m_idx % 12)
+    reine_aktien_allo = PortfolioAllokation(1.0, 1.0, 0.0, 0, 1)
+    renten_alt = max(40, int(start_alter) + aj)
+    return simuliere_pfad(
+        p_arr, y_arr, mo_arr, n_anspar_monate=n_anspar_m,
+        start_budget_real=max(1.0, float(sparrate_real)),
+        ziel_entnahme_real=max(0.0, float(rente_real)),
+        renteneintritt_alter=renten_alt,
+        makro=makro, steuer=steuer, kosten=kosten,
+        allokation=reine_aktien_allo,
+        strategien_filter=[strat],
+        record_monthly_full=record_monthly_full,
+        auszahlung=auszahlung,
+    )[strat]
+
+
+def _ist_det_erfuellt(
+    erg: Dict[str, Any], strat: str, ziel_rest_real: float, auszahlung: AuszahlungsOptionen
+) -> bool:
+    ok_lauf = (erg["erschoepft_monat"] is None) and (erg["wunschrente_unterdeckt_monat"] is None)
+    if erg.get("ist_verrentet") and auszahlung.verrentungsquote >= 0.999 and strat != "Hybrid (Altersvorsorgedepot und ETF)":
+        return ok_lauf
+    return ok_lauf and (float(erg["rest_netto_real"]) >= float(ziel_rest_real) - 1e-6)
+
+
+def _loese_det_variable_fuer_strategie(
+    strat: str,
+    ziel_var: str,
+    feste_rendite_pa: float,
+    start_alter: int,
+    anspar_j: int,
+    entn_j: int,
+    sparrate_real: float,
+    rente_real: float,
+    ziel_rest_real: float,
+    makro: MakroParameter,
+    steuer: SteuerParameter,
+    kosten: ProduktKosten,
+    auszahlung: AuszahlungsOptionen,
+    warm_guess: Optional[float] = None,
+    n_bisect: int = 12,
+) -> Dict[str, Any]:
+    """Loest exakt eine der 5 Variablen (rente, sparrate, rest, entnahme, anspar) fuer eine Strategie."""
+    aj = max(1, int(anspar_j))
+    ej = max(1, int(entn_j))
+    spar_v = max(10.0, float(sparrate_real))
+    rent_v = max(10.0, float(rente_real))
+    rest_v = max(0.0, float(ziel_rest_real))
+
+    if ziel_var == "rente":
+        def _ok_r(r_try: float) -> bool:
+            e = _simuliere_det_einzel(
+                strat, feste_rendite_pa, aj, ej, start_alter, spar_v, r_try, makro, steuer, kosten, auszahlung
+            )
+            return _ist_det_erfuellt(e, strat, rest_v, auszahlung)
+
+        if not _ok_r(1.0):
+            solved_r = 0.0
+            erreichbar = False
+        else:
+            erreichbar = True
+            if warm_guess is not None and warm_guess > 20.0:
+                lo_r = max(1.0, warm_guess * 0.78)
+                hi_r = min(80_000.0, warm_guess * 1.25)
+                while (not _ok_r(lo_r)) and lo_r > 1.0:
+                    hi_r = lo_r
+                    lo_r = max(1.0, lo_r * 0.60)
+                while _ok_r(hi_r) and hi_r < 80_000.0:
+                    lo_r = hi_r
+                    hi_r = min(80_000.0, hi_r * 1.60)
+            else:
+                lo_r, hi_r = 1.0, max(1000.0, spar_v * 6.0)
+                while _ok_r(hi_r) and hi_r < 80_000.0:
+                    lo_r = hi_r
+                    hi_r = min(80_000.0, hi_r * 1.8)
+            for _ in range(n_bisect):
+                mid = 0.5 * (lo_r + hi_r)
+                if _ok_r(mid):
+                    lo_r = mid
+                else:
+                    hi_r = mid
+            solved_r = float(lo_r)
+
+        infl_s = (1.0 + makro.inflation_pa) ** aj
+        infl_e = (1.0 + makro.inflation_pa) ** (aj + ej)
+        ra_eff = int(start_alter) + aj
+        ea_eff = ra_eff + ej
+        return {
+            "wert_real": solved_r,
+            "wert_nom": solved_r * infl_s,
+            "wert_nom_ende": solved_r * infl_e,
+            "erreichbar": erreichbar,
+            "sparrate_eff": spar_v,
+            "rente_eff": solved_r,
+            "rest_eff_real": rest_v,
+            "rest_eff_nom": rest_v * infl_e,
+            "anspar_eff": aj,
+            "entnahme_eff": ej,
+            "renten_alter_eff": ra_eff,
+            "end_alter_eff": ea_eff,
+            "tie_breaker": solved_r,
+            "status": (
+                f"Hält {ej} J. bis Alter {ea_eff} (Rest {_fmt_eur(rest_v)} real)"
+                if erreichbar
+                else f"Ziel-Restvermögen ({_fmt_eur(rest_v)}) auch bei 0 € Rente nicht erreichbar"
+            ),
+        }
+
+    if ziel_var == "sparrate":
+        def _ok_s(s_try: float) -> bool:
+            e = _simuliere_det_einzel(
+                strat, feste_rendite_pa, aj, ej, start_alter, s_try, rent_v, makro, steuer, kosten, auszahlung
+            )
+            return _ist_det_erfuellt(e, strat, rest_v, auszahlung)
+
+        if warm_guess is not None and warm_guess > 25.0:
+            lo_s = max(10.0, warm_guess * 0.78)
+            hi_s = min(40_000.0, warm_guess * 1.25)
+            while _ok_s(lo_s) and lo_s > 10.0:
+                hi_s = lo_s
+                lo_s = max(10.0, lo_s * 0.60)
+            while (not _ok_s(hi_s)) and hi_s < 40_000.0:
+                lo_s = hi_s
+                hi_s = min(40_000.0, hi_s * 1.60)
+        else:
+            lo_s, hi_s = 10.0, max(500.0, rent_v * 0.45)
+            while (not _ok_s(hi_s)) and hi_s < 40_000.0:
+                lo_s = hi_s
+                hi_s = min(40_000.0, hi_s * 1.8)
+        erreichbar = _ok_s(hi_s)
+        if erreichbar:
+            for _ in range(n_bisect):
+                mid = 0.5 * (lo_s + hi_s)
+                if _ok_s(mid):
+                    hi_s = mid
+                else:
+                    lo_s = mid
+            solved_s = float(hi_s)
+        else:
+            solved_s = None
+
+        spar_dyn_ende = (1.0 + makro.dynamik_sparrate_pa) ** aj
+        infl_e = (1.0 + makro.inflation_pa) ** (aj + ej)
+        ra_eff = int(start_alter) + aj
+        ea_eff = ra_eff + ej
+        return {
+            "wert_real": solved_s,
+            "wert_nom": solved_s,
+            "wert_nom_ende": (solved_s * spar_dyn_ende) if solved_s is not None else None,
+            "erreichbar": erreichbar,
+            "sparrate_eff": solved_s if solved_s is not None else spar_v,
+            "rente_eff": rent_v,
+            "rest_eff_real": rest_v,
+            "rest_eff_nom": rest_v * infl_e,
+            "anspar_eff": aj,
+            "entnahme_eff": ej,
+            "renten_alter_eff": ra_eff,
+            "end_alter_eff": ea_eff,
+            "tie_breaker": -(solved_s if solved_s is not None else 1e9),
+            "status": (
+                f"Finanziert {_fmt_eur(rent_v)}/M. über {ej} J. (bis Alter {ea_eff}, Rest {_fmt_eur(rest_v)})"
+                if erreichbar
+                else "> 40.000 €/M. (nicht realistisch erreichbar)"
+            ),
+        }
+
+    if ziel_var == "rest":
+        e = _simuliere_det_einzel(
+            strat, feste_rendite_pa, aj, ej, start_alter, spar_v, rent_v, makro, steuer, kosten, auszahlung
+        )
+        ra_eff = int(start_alter) + aj
+        ea_eff = ra_eff + ej
+        rest_r = float(e["rest_netto_real"])
+        rest_n = float(e["rest_netto_nom"])
+        em = e["erschoepft_monat"]
+        erreichbar = (em is None) and (e["wunschrente_unterdeckt_monat"] is None)
+        if e.get("ist_verrentet") and auszahlung.verrentungsquote >= 0.999 and strat != "Hybrid (Altersvorsorgedepot und ETF)":
+            st_txt = f"100 % verrentet ab Alter {e['verrentung_alter_eff']} (0 € liquides Restkapital, lebenslange Rente)"
+        elif em is not None:
+            st_txt = f"Kapital erschöpft nach {_fmt_num(em / 12.0, 1)} J. (Alter {ra_eff + int(em // 12)})"
+        else:
+            st_txt = f"Durchgehalten bis Alter {ea_eff} | Restvermögen {_fmt_eur(rest_r)} real"
+        return {
+            "wert_real": rest_r,
+            "wert_nom": rest_n,
+            "wert_nom_ende": rest_n,
+            "erreichbar": erreichbar,
+            "sparrate_eff": spar_v,
+            "rente_eff": rent_v,
+            "rest_eff_real": rest_r,
+            "rest_eff_nom": rest_n,
+            "anspar_eff": aj,
+            "entnahme_eff": ej,
+            "renten_alter_eff": ra_eff,
+            "end_alter_eff": ea_eff,
+            "tie_breaker": rest_r + 1e-6 * float(e["gesamt_netto_real"]),
+            "status": st_txt,
+        }
+
+    if ziel_var == "entnahme":
+        max_entn = 65
+        e = _simuliere_det_einzel(
+            strat, feste_rendite_pa, aj, max_entn, start_alter, spar_v, rent_v,
+            makro, steuer, kosten, auszahlung, record_monthly_full=True,
+        )
+        ra_eff = int(start_alter) + aj
+        n_anspar_m = aj * 12
+        ist_voll_lr = bool(
+            e.get("ist_verrentet")
+            and auszahlung.verrentungsquote >= 0.999
+            and strat != "Hybrid (Altersvorsorgedepot und ETF)"
+        )
+        if ist_voll_lr:
+            if e["wunschrente_unterdeckt_monat"] is None:
+                dauer_j = float(max_entn)
+                dauerhaft = True
+                st_txt = f"Lebenslang gedeckt (≥ {max_entn} J., 100 % Leibrente)"
+            else:
+                m_u = int(e["wunschrente_unterdeckt_monat"])
+                dauer_j = m_u / 12.0
+                dauerhaft = False
+                st_txt = f"Wunschrente gedeckt für {_fmt_num(dauer_j, 1)} J. (bis Alter {ra_eff + int(dauer_j)})"
+        else:
+            m_netto = e["m_netto_real"][n_anspar_m:]
+            m_fail = max_entn * 12
+            if e["erschoepft_monat"] is not None:
+                m_fail = min(m_fail, int(e["erschoepft_monat"]))
+            if e["wunschrente_unterdeckt_monat"] is not None:
+                m_fail = min(m_fail, int(e["wunschrente_unterdeckt_monat"]))
+            if rest_v > 1e-6:
+                below = np.flatnonzero(m_netto < rest_v - 1e-6)
+                if len(below) > 0:
+                    m_fail = min(m_fail, int(below[0]))
+            dauer_j = max(0.0, float(m_fail) / 12.0)
+            dauerhaft = (m_fail >= max_entn * 12)
+            if dauerhaft:
+                st_txt = f"≥ {max_entn} J. (dauerhaft tragfähig bis Alter {ra_eff + max_entn}+)"
+            else:
+                st_txt = f"Reicht {_fmt_num(dauer_j, 1)} J. (bis Alter {ra_eff + int(round(dauer_j))})"
+
+        ej_int = max(1, min(65, int(np.floor(dauer_j + 1e-9))))
+        infl_e = (1.0 + makro.inflation_pa) ** (aj + ej_int)
+        return {
+            "wert_real": dauer_j,
+            "wert_nom": dauer_j,
+            "wert_nom_ende": dauer_j,
+            "erreichbar": dauer_j >= 1.0,
+            "dauerhaft": dauerhaft,
+            "sparrate_eff": spar_v,
+            "rente_eff": rent_v,
+            "rest_eff_real": rest_v,
+            "rest_eff_nom": rest_v * infl_e,
+            "anspar_eff": aj,
+            "entnahme_eff": ej_int,
+            "renten_alter_eff": ra_eff,
+            "end_alter_eff": ra_eff + ej_int,
+            "tie_breaker": dauer_j + 1e-9 * float(e["rest_netto_real"]),
+            "status": st_txt,
+        }
+
+    # ziel_var == "anspar" (kuerzeste Anspardauer in Jahren, um `ej` Jahre Wunschrente + `rest_v` zu schaffen)
+    max_anspar = 65
+
+    def _ok_a(a_try: int) -> Tuple[bool, float]:
+        e = _simuliere_det_einzel(
+            strat, feste_rendite_pa, a_try, ej, start_alter, spar_v, rent_v, makro, steuer, kosten, auszahlung
+        )
+        return _ist_det_erfuellt(e, strat, rest_v, auszahlung), float(e["rest_netto_real"])
+
+    ok_max, rest_at_max = _ok_a(max_anspar)
+    if not ok_max:
+        return {
+            "wert_real": None,
+            "wert_nom": None,
+            "wert_nom_ende": None,
+            "erreichbar": False,
+            "sparrate_eff": spar_v,
+            "rente_eff": rent_v,
+            "rest_eff_real": rest_v,
+            "rest_eff_nom": rest_v * ((1.0 + makro.inflation_pa) ** (max_anspar + ej)),
+            "anspar_eff": max_anspar,
+            "entnahme_eff": ej,
+            "renten_alter_eff": int(start_alter) + max_anspar,
+            "end_alter_eff": int(start_alter) + max_anspar + ej,
+            "tie_breaker": -1e9 + rest_at_max * 1e-6,
+            "status": f"> {max_anspar} J. Sparzeit nötig (nicht erreichbar)",
+        }
+
+    lo_a, hi_a = 1, max_anspar
+    best_rest_at_hi = rest_at_max
+    if warm_guess is not None and 2 <= int(round(warm_guess)) <= max_anspar - 1:
+        g_a = int(round(warm_guess))
+        ok_g, r_g = _ok_a(g_a)
+        if ok_g:
+            hi_a = g_a
+            best_rest_at_hi = r_g
+            lo_a = max(1, g_a - 10)
+            while lo_a > 1:
+                ok_l, r_l = _ok_a(lo_a)
+                if not ok_l:
+                    break
+                hi_a = lo_a
+                best_rest_at_hi = r_l
+                lo_a = max(1, lo_a - 10)
+        else:
+            lo_a = g_a
+            hi_a = min(max_anspar, g_a + 10)
+            while hi_a < max_anspar:
+                ok_h, r_h = _ok_a(hi_a)
+                if ok_h:
+                    best_rest_at_hi = r_h
+                    break
+                lo_a = hi_a
+                hi_a = min(max_anspar, hi_a + 10)
+
+    while lo_a < hi_a:
+        mid = (lo_a + hi_a) // 2
+        ok_m, r_m = _ok_a(mid)
+        if ok_m:
+            hi_a = mid
+            best_rest_at_hi = r_m
+        else:
+            lo_a = mid + 1
+
+    ra_eff = int(start_alter) + hi_a
+    ea_eff = ra_eff + ej
+    infl_e = (1.0 + makro.inflation_pa) ** (hi_a + ej)
+    return {
+        "wert_real": float(hi_a),
+        "wert_nom": float(hi_a),
+        "wert_nom_ende": float(hi_a),
+        "erreichbar": True,
+        "sparrate_eff": spar_v,
+        "rente_eff": rent_v,
+        "rest_eff_real": rest_v,
+        "rest_eff_nom": rest_v * infl_e,
+        "anspar_eff": int(hi_a),
+        "entnahme_eff": ej,
+        "renten_alter_eff": ra_eff,
+        "end_alter_eff": ea_eff,
+        "tie_breaker": -float(hi_a) + best_rest_at_hi * 1e-9,
+        "status": f"Rente ab Alter {ra_eff} ({hi_a} J. Sparen → {ej} J. Rente bis Alter {ea_eff})",
+    }
+
+
+def _waehle_bestes_produkt_aus_map(
+    erg_map: Dict[str, Dict[str, Any]], ziel_var: str
+) -> str:
+    besser = SCHNELLRECHNER_VARS[ziel_var]["besser"]
+    erreichbare = [s for s in STRATEGIEN_REIHENFOLGE if erg_map[s]["erreichbar"] and erg_map[s]["wert_real"] is not None]
+    pool = erreichbare if erreichbare else list(STRATEGIEN_REIHENFOLGE)
+    if besser == "hoch":
+        return max(pool, key=lambda s: (erg_map[s]["wert_real"] if erg_map[s]["wert_real"] is not None else -1e18, erg_map[s]["tie_breaker"]))
+    return min(pool, key=lambda s: (erg_map[s]["wert_real"] if erg_map[s]["wert_real"] is not None else 1e18, -erg_map[s]["tie_breaker"]))
+
+
+def berechne_det_schnellrechner_1ziel(
+    ziel_var: str,
+    feste_rendite_pa: float,
+    start_alter: int,
+    anspar_j: int,
+    entn_j: int,
+    sparrate_real: float,
+    rente_real: float,
+    ziel_rest_real: float,
+    makro: MakroParameter,
+    steuer: SteuerParameter,
+    kosten: ProduktKosten,
+    auszahlung: AuszahlungsOptionen,
+) -> Dict[str, Any]:
+    """Loest eine einzelne gewaehlte Zielgroesse fuer alle 5 Strategien deterministisch auf."""
+    erg_map: Dict[str, Dict[str, Any]] = {}
+    warm: Optional[float] = None
+    for s in STRATEGIEN_REIHENFOLGE:
+        r_s = _loese_det_variable_fuer_strategie(
+            s, ziel_var, feste_rendite_pa, start_alter, anspar_j, entn_j,
+            sparrate_real, rente_real, ziel_rest_real, makro, steuer, kosten, auszahlung,
+            warm_guess=warm, n_bisect=12,
+        )
+        erg_map[s] = r_s
+        if r_s["erreichbar"] and r_s["wert_real"] is not None:
+            warm = float(r_s["wert_real"])
+
+    best_s = _waehle_bestes_produkt_aus_map(erg_map, ziel_var)
+    besser = SCHNELLRECHNER_VARS[ziel_var]["besser"]
+    sorted_strats = sorted(
+        STRATEGIEN_REIHENFOLGE,
+        key=lambda s: (
+            (erg_map[s]["wert_real"] if erg_map[s]["wert_real"] is not None else (-1e18 if besser == "hoch" else 1e18)),
+            erg_map[s]["tie_breaker"],
+        ),
+        reverse=(besser == "hoch"),
+    )
+
+    rows_real = []
+    rows_nom = []
+    v_meta = SCHNELLRECHNER_VARS[ziel_var]
+    for s in sorted_strats:
+        d = erg_map[s]
+        wr = d["wert_real"]
+        wn = d["wert_nom"]
+        if ziel_var in ("rente", "sparrate", "rest"):
+            val_r_disp = round(wr) if wr is not None else None
+            val_n_disp = round(wn) if wn is not None else None
+        else:
+            val_r_disp = round(wr, 1) if wr is not None else None
+            val_n_disp = val_r_disp
+
+        rows_real.append({
+            "Produkt": s + (" (Bestes Produkt)" if s == best_s else ""),
+            f"Aufgelöst: {v_meta['kurz']} ({v_meta['einheit_real']})": val_r_disp,
+            "Start-Sparrate (€/M., real)": round(d["sparrate_eff"]) if d["erreichbar"] else None,
+            "Monatsrente (€/M., real)": round(d["rente_eff"]) if d["erreichbar"] else None,
+            "Rentenbeginn": f"Alter {d['renten_alter_eff']} ({d['anspar_eff']} J.)",
+            "Rentenbezugszeit": f"{d['entnahme_eff']} J. (bis Alter {d['end_alter_eff']})",
+            "Einordnung": d["status"],
+        })
+        rows_nom.append({
+            "Produkt": s + (" (Bestes Produkt)" if s == best_s else ""),
+            f"Aufgelöst: {v_meta['kurz']} ({v_meta['einheit_nom']})": val_n_disp,
+            "Start-Sparrate (€/M., Start)": round(d["sparrate_eff"]) if d["erreichbar"] else None,
+            "Rentenbeginn": f"Alter {d['renten_alter_eff']} ({d['anspar_eff']} J.)",
+            "Rentenbezugszeit": f"{d['entnahme_eff']} J. (bis Alter {d['end_alter_eff']})",
+            "Einordnung": d["status"],
+        })
+
+    return {
+        "ziel_var": ziel_var,
+        "ergebnisse": erg_map,
+        "sorted_strats": sorted_strats,
+        "best_strategie": best_s,
+        "df_real": pd.DataFrame(rows_real),
+        "df_nom": pd.DataFrame(rows_nom),
+        "feste_rendite_pa": feste_rendite_pa,
+        "start_alter": int(start_alter),
+        "anspar_j": int(anspar_j),
+        "entn_j": int(entn_j),
+        "sparrate_real": float(sparrate_real),
+        "rente_real": float(rente_real),
+        "ziel_rest_real": float(ziel_rest_real),
+    }
+
+
+def _baue_2ziel_grid(
+    ziel_1: str, basis_wert: float, start_alter: int, anspar_fix: int
+) -> List[float]:
+    """Erzeugt 5 saubere, praxisnahe Stuetzpunkte rund um den aktuellen Wert fuer Zielgroesse 1."""
+    if ziel_1 == "sparrate":
+        c = max(100.0, float(basis_wert))
+        raw = [c * f for f in (0.5, 0.75, 1.0, 1.4, 1.8)]
+        pts = sorted(set(max(50.0, round(v / 25.0) * 25.0) for v in raw))
+        return pts
+    if ziel_1 == "rente":
+        c = max(400.0, float(basis_wert))
+        raw = [c * f for f in (0.55, 0.75, 1.0, 1.3, 1.6)]
+        pts = sorted(set(max(200.0, round(v / 50.0) * 50.0) for v in raw))
+        return pts
+    if ziel_1 == "rest":
+        top = max(300_000.0, float(basis_wert) * 2.0)
+        step = max(25_000.0, round((top / 4.0) / 25_000.0) * 25_000.0)
+        return [float(k * step) for k in range(5)]
+    if ziel_1 == "entnahme":
+        c = max(10, min(55, int(round(basis_wert))))
+        lo = max(10, c - 14)
+        hi = min(60, max(lo + 16, c + 14))
+        arr = np.linspace(lo, hi, 5)
+        return sorted(set(float(int(round(v))) for v in arr))
+    # anspar
+    c = max(10, min(55, int(round(basis_wert))))
+    lo = max(10, c - 10)
+    hi = min(55, max(lo + 12, c + 8))
+    arr = np.linspace(lo, hi, 5)
+    return sorted(set(float(int(round(v))) for v in arr))
+
+
+def berechne_det_schnellrechner_2ziele(
+    ziel_1: str,
+    ziel_2: str,
+    x_grid_vals: Tuple[float, ...],
+    feste_rendite_pa: float,
+    start_alter: int,
+    anspar_j: int,
+    entn_j: int,
+    sparrate_real: float,
+    rente_real: float,
+    ziel_rest_real: float,
+    makro: MakroParameter,
+    steuer: SteuerParameter,
+    kosten: ProduktKosten,
+    auszahlung: AuszahlungsOptionen,
+) -> Dict[str, Any]:
+    """
+    Loest ein Paar aus zwei Zielgroessen (ziel_1 auf X-Achse, ziel_2 auf Y-Achse) ueber alle 5 Strategien.
+    Nutzt Warm-Start entlang der X-Kurve fuer hohe Geschwindigkeit bei exakter Verifikation.
+    """
+    x_vals = [float(x) for x in x_grid_vals]
+    y_real_by_strat: Dict[str, List[Optional[float]]] = {s: [] for s in STRATEGIEN_REIHENFOLGE}
+    y_nom_by_strat: Dict[str, List[Optional[float]]] = {s: [] for s in STRATEGIEN_REIHENFOLGE}
+    best_per_x: List[str] = []
+    warm_by_strat: Dict[str, Optional[float]] = {s: None for s in STRATEGIEN_REIHENFOLGE}
+
+    for xv in x_vals:
+        aj_c = int(round(xv)) if ziel_1 == "anspar" else int(anspar_j)
+        ej_c = int(round(xv)) if ziel_1 == "entnahme" else int(entn_j)
+        sp_c = float(xv) if ziel_1 == "sparrate" else float(sparrate_real)
+        rt_c = float(xv) if ziel_1 == "rente" else float(rente_real)
+        rs_c = float(xv) if ziel_1 == "rest" else float(ziel_rest_real)
+
+        point_map: Dict[str, Dict[str, Any]] = {}
+        prev_x = x_vals[len(best_per_x) - 1] if len(best_per_x) > 0 else None
+        for s in STRATEGIEN_REIHENFOLGE:
+            wg = warm_by_strat[s]
+            if wg is not None and prev_x is not None and prev_x > 1e-6 and (ziel_1, ziel_2) in {("sparrate", "rente"), ("rente", "sparrate")}:
+                wg = max(20.0, wg * (xv / prev_x))
+            r_s = _loese_det_variable_fuer_strategie(
+                s, ziel_2, feste_rendite_pa, start_alter, aj_c, ej_c,
+                sp_c, rt_c, rs_c, makro, steuer, kosten, auszahlung,
+                warm_guess=wg, n_bisect=7,
+            )
+            point_map[s] = r_s
+            y_real_by_strat[s].append(r_s["wert_real"])
+            y_nom_by_strat[s].append(r_s["wert_nom"])
+            if r_s["erreichbar"] and r_s["wert_real"] is not None:
+                warm_by_strat[s] = float(r_s["wert_real"])
+        best_per_x.append(_waehle_bestes_produkt_aus_map(point_map, ziel_2))
+
+    # Formatiere Vergleichstabellen
+    m1 = SCHNELLRECHNER_VARS[ziel_1]
+    m2 = SCHNELLRECHNER_VARS[ziel_2]
+    rows_real = []
+    rows_nom = []
+    for i_x, xv in enumerate(x_vals):
+        if ziel_1 == "anspar":
+            x_lbl = f"{int(round(xv))} J. (ab Alter {int(start_alter) + int(round(xv))})"
+        elif ziel_1 == "entnahme":
+            x_lbl = f"{int(round(xv))} J. (bis Alter {int(start_alter) + int(anspar_j) + int(round(xv))})"
+        else:
+            x_lbl = _fmt_eur(xv)
+
+        rr: Dict[str, Any] = {f"{m1['kurz']} ({m1['einheit_real']})": x_lbl}
+        rn: Dict[str, Any] = {f"{m1['kurz']} ({m1['einheit_real']})": x_lbl}
+        for s in STRATEGIEN_REIHENFOLGE:
+            vr = y_real_by_strat[s][i_x]
+            vn = y_nom_by_strat[s][i_x]
+            if ziel_2 in ("rente", "sparrate", "rest"):
+                rr[s] = round(vr) if vr is not None else None
+                rn[s] = round(vn) if vn is not None else None
+            else:
+                rr[s] = round(vr, 1) if vr is not None else None
+                rn[s] = round(vn, 1) if vn is not None else None
+        rr["Bestes Produkt"] = best_per_x[i_x]
+        rn["Bestes Produkt"] = best_per_x[i_x]
+        rows_real.append(rr)
+        rows_nom.append(rn)
+
+    return {
+        "ziel_1": ziel_1,
+        "ziel_2": ziel_2,
+        "x_vals": x_vals,
+        "y_real_by_strat": y_real_by_strat,
+        "y_nom_by_strat": y_nom_by_strat,
+        "best_per_x": best_per_x,
+        "df_real": pd.DataFrame(rows_real),
+        "df_nom": pd.DataFrame(rows_nom),
+        "feste_rendite_pa": feste_rendite_pa,
+        "start_alter": int(start_alter),
+        "anspar_j": int(anspar_j),
+        "entn_j": int(entn_j),
+        "sparrate_real": float(sparrate_real),
+        "rente_real": float(rente_real),
+        "ziel_rest_real": float(ziel_rest_real),
     }
 
 
@@ -5778,6 +6455,175 @@ def plot_sparraten_renten_vergleich_plotly(
         showgrid=True, gridcolor="#1F2937", linecolor="#334155", row=1, col=2,
     )
     fig.update_yaxes(tickfont=dict(color="#E2E8F0"))
+    return fig
+
+
+def _fmt_sr_val(var_key: str, val: Optional[float], start_alter: int = 26, renten_alter: int = 67) -> str:
+    if val is None:
+        return "nicht erreichbar"
+    if var_key in ("rente", "sparrate"):
+        return f"{_fmt_eur(val)}/M."
+    if var_key == "rest":
+        return _fmt_eur(val)
+    if var_key == "entnahme":
+        if val >= 64.9:
+            return "≥ 65 J. (dauerhaft)"
+        return f"{_fmt_num(val, 1)} J. (bis Alter {int(renten_alter) + int(round(val))})"
+    # anspar
+    a_i = int(round(val))
+    return f"{a_i} J. (ab Alter {int(start_alter) + a_i})"
+
+
+def plot_schnellrechner_1ziel_plotly(
+    res_1: Dict[str, Any], is_real: bool, ref_linie_val: Optional[float] = None, ref_linie_lbl: str = ""
+) -> go.Figure:
+    """Horizontales Balkendiagramm fuer die 1 aufgeloeste Zielgroesse ueber alle 5 Produkte."""
+    zv = res_1["ziel_var"]
+    meta = SCHNELLRECHNER_VARS[zv]
+    erg = res_1["ergebnisse"]
+    order_asc = list(reversed(res_1["sorted_strats"]))
+    einh = meta["einheit_real"] if is_real else meta["einheit_nom"]
+
+    vals = []
+    txts = []
+    cols = []
+    for s in order_asc:
+        d = erg[s]
+        v = d["wert_real"] if is_real else d["wert_nom"]
+        vals.append(float(v) if v is not None else 0.0)
+        txts.append("  " + _fmt_sr_val(zv, v, res_1["start_alter"], d["renten_alter_eff"]))
+        cols.append(COLORS[s])
+
+    fig = go.Figure()
+    fig.add_trace(go.Bar(
+        y=order_asc,
+        x=vals,
+        orientation="h",
+        marker=dict(color=cols, line=dict(color="#0F172A", width=1.1)),
+        text=txts,
+        textposition="outside",
+        textfont=dict(size=11, color="#F8FAFC"),
+        cliponaxis=False,
+        customdata=[erg[s]["status"] for s in order_asc],
+        hovertemplate=f"<b>%{{y}}</b><br>{meta['kurz']}: %{{x:,.1f}} {einh}<br>%{{customdata}}<extra></extra>"
+        if zv in ("entnahme", "anspar")
+        else f"<b>%{{y}}</b><br>{meta['kurz']}: %{{x:,.0f}} {einh}<br>%{{customdata}}<extra></extra>",
+    ))
+
+    max_v = max(vals + ([ref_linie_val] if ref_linie_val is not None else [0.0]))
+    if max_v <= 0.0:
+        max_v = 100.0
+    x_max = max_v * 1.34
+
+    if ref_linie_val is not None and ref_linie_val > 0.0:
+        pos_r = "top left" if ref_linie_val > x_max * 0.62 else "top right"
+        fig.add_vline(
+            x=ref_linie_val, line_dash="dash", line_color="#38BDF8", line_width=1.6,
+            annotation_text=ref_linie_lbl,
+            annotation_position=pos_r,
+            annotation_font=dict(size=10.5, color="#7DD3FC"),
+        )
+
+    layout = _base_plotly_layout(
+        title_main=f"Schnellrechner: Aufgelöst nach {meta['kurz']} (alle 5 Produkte)",
+        title_sub=(
+            f"Bestes Produkt: {res_1['best_strategie']} | Feste Rendite {_fmt_pct(res_1['feste_rendite_pa'], 2)} p.a. | "
+            f"Einheit: {einh}"
+        ),
+        x_title=f"{meta['kurz']} ({einh})",
+        y_title="",
+        height=405, bottom_margin=72, legend_y=-0.25,
+    )
+    layout["showlegend"] = False
+    layout["hovermode"] = "closest"
+    layout["margin"]["l"] = 248
+    layout["margin"]["r"] = 55
+    layout["xaxis"]["range"] = [0, x_max]
+    layout["xaxis"]["tickformat"] = ",.0f"
+    layout["xaxis"]["ticksuffix"] = " J." if zv in ("entnahme", "anspar") else " €"
+    layout["yaxis"]["tickformat"] = ""
+    fig.update_layout(**layout)
+    return fig
+
+
+def plot_schnellrechner_2ziele_plotly(
+    res_2: Dict[str, Any],
+    chosen_x: float,
+    chosen_y: Optional[float],
+    chosen_strat: str,
+    is_real: bool,
+) -> go.Figure:
+    """Trade-off-Kurve fuer 2 Zielgroessen (X = Zielgroesse 1, Y = aufgeloeste Zielgroesse 2) fuer alle 5 Produkte."""
+    z1 = res_2["ziel_1"]
+    z2 = res_2["ziel_2"]
+    m1 = SCHNELLRECHNER_VARS[z1]
+    m2 = SCHNELLRECHNER_VARS[z2]
+    x_vals = res_2["x_vals"]
+    y_map = res_2["y_real_by_strat"] if is_real else res_2["y_nom_by_strat"]
+    e1 = m1["einheit_real"]
+    e2 = m2["einheit_real"] if is_real else m2["einheit_nom"]
+
+    fig = go.Figure()
+    for s in STRATEGIEN_REIHENFOLGE:
+        ys = y_map[s]
+        xs_c, ys_c = [], []
+        for xv, yv in zip(x_vals, ys):
+            if yv is not None:
+                xs_c.append(xv)
+                ys_c.append(yv)
+        if not xs_c:
+            continue
+        fig.add_trace(go.Scatter(
+            x=xs_c,
+            y=ys_c,
+            mode="lines+markers",
+            name=s,
+            line=dict(color=COLORS[s], dash=PLOTLY_DASH[s], width=2.8 if s == chosen_strat else 2.1),
+            marker=dict(symbol=PLOTLY_MARKERS.get(s, "circle"), size=7.0, color=COLORS[s]),
+            hovertemplate=(
+                f"<b>{s}</b><br>{m1['kurz']}: %{{x:,.0f}} {e1}<br>"
+                f"{m2['kurz']}: %{{y:,.1f}} {e2}<extra></extra>"
+                if z2 in ("entnahme", "anspar")
+                else f"<b>{s}</b><br>{m1['kurz']}: %{{x:,.0f}} {e1}<br>{m2['kurz']}: %{{y:,.0f}} {e2}<extra></extra>"
+            ),
+        ))
+
+    if chosen_y is not None:
+        fig.add_trace(go.Scatter(
+            x=[chosen_x],
+            y=[chosen_y],
+            mode="markers",
+            name=f"Gewählter Zielpunkt ({chosen_strat})",
+            marker=dict(symbol="star", size=16, color="#FACC15", line=dict(color="#0F172A", width=1.6)),
+            hovertemplate=(
+                f"<b>Gewählter Zielpunkt ({chosen_strat})</b><br>"
+                f"{m1['kurz']}: %{{x:,.0f}} {e1}<br>"
+                f"{m2['kurz']}: %{{y:,.0f}} {e2}<extra></extra>"
+            ),
+        ))
+
+    x_title = f"{m1['kurz']} ({e1})"
+    if z1 == "anspar":
+        x_title = f"Anspardauer in Jahren (Startalter {res_2['start_alter']} → Rentenbeginn)"
+    elif z1 == "entnahme":
+        x_title = f"Auszahlungsdauer / Rentenbezugszeit (Jahre ab Alter {res_2['start_alter'] + res_2['anspar_j']})"
+
+    layout = _base_plotly_layout(
+        title_main=f"Trade-off-Kurve: {m1['kurz']} vs. {m2['kurz']} (alle 5 Produkte)",
+        title_sub=(
+            f"Jeder Punkt auf einer Kurve erfüllt exakt deine 3 festen Vorgaben | "
+            f"Feste Rendite {_fmt_pct(res_2['feste_rendite_pa'], 2)} p.a. | Stern = gewählter Übernahme-Punkt"
+        ),
+        x_title=x_title,
+        y_title=f"{m2['kurz']} ({e2})",
+        height=510, bottom_margin=175, legend_y=-0.27,
+    )
+    layout["hovermode"] = "closest"
+    layout["xaxis"]["tickformat"] = ",.0f"
+    layout["xaxis"]["ticksuffix"] = " J." if z1 in ("entnahme", "anspar") else " €"
+    layout["yaxis"]["ticksuffix"] = " J." if z2 in ("entnahme", "anspar") else " €"
+    layout["yaxis"]["rangemode"] = "tozero"
+    fig.update_layout(**layout)
     return fig
 
 
@@ -9126,15 +9972,15 @@ def main() -> None:
         "upload_sig": (upload_file.name, int(upload_file.size)) if upload_file is not None else None,
     }
 
-    if "applied_cfg_v21" not in st.session_state:
-        st.session_state["applied_cfg_v21"] = draft_cfg.copy()
+    if "applied_cfg_v22" not in st.session_state:
+        st.session_state["applied_cfg_v22"] = draft_cfg.copy()
 
     ist_manuell = update_mode.startswith("Manuell")
     if not ist_manuell:
-        st.session_state["applied_cfg_v21"] = draft_cfg.copy()
+        st.session_state["applied_cfg_v22"] = draft_cfg.copy()
         hat_offene_aenderungen = False
     else:
-        hat_offene_aenderungen = (draft_cfg != st.session_state["applied_cfg_v21"])
+        hat_offene_aenderungen = (draft_cfg != st.session_state["applied_cfg_v22"])
         with sb_apply_slot.container():
             if st.button(
                 "Änderungen übernehmen & neu berechnen",
@@ -9143,7 +9989,7 @@ def main() -> None:
                 use_container_width=True,
                 disabled=not hat_offene_aenderungen,
             ):
-                st.session_state["applied_cfg_v21"] = draft_cfg.copy()
+                st.session_state["applied_cfg_v22"] = draft_cfg.copy()
                 st.rerun()
             if hat_offene_aenderungen:
                 st.caption("Offene Parameter-Änderungen – klicke oben zum Aktualisieren.")
@@ -9156,10 +10002,10 @@ def main() -> None:
                 key="sb_apply_bottom",
                 use_container_width=True,
             ):
-                st.session_state["applied_cfg_v21"] = draft_cfg.copy()
+                st.session_state["applied_cfg_v22"] = draft_cfg.copy()
                 st.rerun()
 
-    cfg = st.session_state["applied_cfg_v21"]
+    cfg = st.session_state["applied_cfg_v22"]
 
     # Aktive (uebernommene) Simulationsvariablen aus cfg entpacken
     det_rendite_pct = cfg["det_rendite_pct"]
@@ -9346,6 +10192,21 @@ def main() -> None:
             r_pa, aj, ej, ra, m, st_p, k_p, akt_spar, wunsch_r, ziel_rest, auszahlung=ausz
         )
 
+    @st.cache_data(show_spinner="Löse Gleichung im Schnellrechner auf...")
+    def _c_det_1ziel(
+        zv: str, r_pa: float, sa: int, aj: int, ej: int, sp: float, rt: float, rs: float,
+        m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten, ausz: AuszahlungsOptionen, _v: str = CACHE_VERSION,
+    ):
+        return berechne_det_schnellrechner_1ziel(zv, r_pa, sa, aj, ej, sp, rt, rs, m, st_p, k_p, ausz)
+
+    @st.cache_data(show_spinner="Berechne Trade-off-Kurve für beide Zielgrößen...")
+    def _c_det_2ziele(
+        z1: str, z2: str, x_grid: Tuple[float, ...], r_pa: float, sa: int, aj: int, ej: int,
+        sp: float, rt: float, rs: float,
+        m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten, ausz: AuszahlungsOptionen, _v: str = CACHE_VERSION,
+    ):
+        return berechne_det_schnellrechner_2ziele(z1, z2, x_grid, r_pa, sa, aj, ej, sp, rt, rs, m, st_p, k_p, ausz)
+
     @st.cache_data(show_spinner="Berechne Tornado-Einflussanalyse...")
     def _c_tornado(
         r_pa: float, aj: int, ej: int, sb: float, ze: float, ra: int,
@@ -9415,7 +10276,7 @@ def main() -> None:
             unsafe_allow_html=True,
         )
         if cm_2.button("Änderungen übernehmen", type="primary", key="main_apply_btn", use_container_width=True):
-            st.session_state["applied_cfg_v21"] = draft_cfg.copy()
+            st.session_state["applied_cfg_v22"] = draft_cfg.copy()
             st.rerun()
 
     c_head1, c_head2 = st.columns([2.4, 1.2])
@@ -9492,15 +10353,21 @@ def main() -> None:
 
     det_override_spar = st.session_state.get("det_override_spar", None)
     det_override_rente = st.session_state.get("det_override_rente", None)
+    det_override_anspar = st.session_state.get("det_override_anspar", None)
+    det_override_entn = st.session_state.get("det_override_entn", None)
     det_override_info = st.session_state.get("det_override_info", None)
-    det_override_aktiv = (det_override_spar is not None) or (det_override_rente is not None)
+    det_override_aktiv = any(v is not None for v in (det_override_spar, det_override_rente, det_override_anspar, det_override_entn))
 
     det_spar_tab1 = float(det_override_spar) if det_override_spar is not None else float(start_budget_real)
     det_rente_tab1 = float(det_override_rente) if det_override_rente is not None else float(ziel_entnahme_real)
+    det_anspar_tab1 = int(det_override_anspar) if det_override_anspar is not None else int(det_anspar_j)
+    det_entn_tab1 = int(det_override_entn) if det_override_entn is not None else int(det_entn_j)
+    det_renten_alter_tab1 = int(boot_start_alter) + det_anspar_tab1
+    det_end_alter_tab1 = det_renten_alter_tab1 + det_entn_tab1
 
     det_res, det_jahre_x = _c_det(
-        det_rendite_pct / 100.0, det_anspar_j, det_entn_j,
-        det_spar_tab1, det_rente_tab1, int(boot_renten_alter),
+        det_rendite_pct / 100.0, det_anspar_tab1, det_entn_tab1,
+        det_spar_tab1, det_rente_tab1, det_renten_alter_tab1,
         makro, steuer, kosten, auszahlung,
     )
     if det_override_aktiv:
@@ -9522,179 +10389,389 @@ def main() -> None:
     # REITER 1: DETERMINISTISCHER VERGLEICH, ZERLEGUNG, TORNADO & HEATMAP
     # =========================================================================
     with tab_det:
-        infl_start = (1.0 + makro.inflation_pa) ** det_anspar_j
-        infl_ende = (1.0 + makro.inflation_pa) ** (det_anspar_j + det_entn_j)
+        infl_start = (1.0 + makro.inflation_pa) ** det_anspar_tab1
+        infl_ende = (1.0 + makro.inflation_pa) ** (det_anspar_tab1 + det_entn_tab1)
+
+        def _reset_det_override() -> None:
+            for k_rm in (
+                "det_override_spar", "det_override_rente", "det_override_anspar",
+                "det_override_entn", "det_override_info",
+                "sr_in_spar", "sr_in_rente", "sr_in_rest", "sr_in_anspar", "sr_in_entn",
+                "sr_2z_pick__val", "sr_2z_pick__sl", "sr_2z_pick__ni",
+            ):
+                st.session_state.pop(k_rm, None)
 
         if det_override_aktiv:
             c_ov1, c_ov2 = st.columns([3.4, 1.0])
             c_ov1.markdown(
-                f'<div class="step-card"><div class="step-title">Aktive Werte aus dem deterministischen Zielrechner (gilt für diesen gesamten Reiter)</div>'
-                f'Sparrate: <b>{_fmt_eur(det_spar_tab1)}/Monat (real)</b> · Wunschrente: <b>{_fmt_eur(det_rente_tab1)}/Monat (real)</b>'
-                + (f' · Grundlage: <b>{det_override_info}</b>' if det_override_info else '')
-                + f'<br><span style="color:#94A3B8;font-size:0.84rem;">Seitenleiste unverändert: {_fmt_eur(start_budget_real)} Sparrate / {_fmt_eur(ziel_entnahme_real)} Rente (Block-Bootstrap & Dossiers nutzen weiter die Seitenleiste).</span></div>',
+                f'<div class="step-card"><div class="step-title">Aktive Lösung aus dem Schnellrechner (gilt für diesen gesamten Reiter 1)</div>'
+                f'Sparrate: <b>{_fmt_eur(det_spar_tab1)}/M. (real)</b> · '
+                f'Rente: <b>{_fmt_eur(det_rente_tab1)}/M. (real)</b> · '
+                f'Zeitraum: <b>Alter {boot_start_alter} → {det_renten_alter_tab1} → {det_end_alter_tab1}</b> '
+                f'({det_anspar_tab1} J. Sparen / {det_entn_tab1} J. Rente)'
+                + (f'<br>Grundlage: <b>{det_override_info}</b>' if det_override_info else '')
+                + f'<br><span style="color:#94A3B8;font-size:0.84rem;">Seitenleiste unverändert: {_fmt_eur(start_budget_real)} Sparrate, {_fmt_eur(ziel_entnahme_real)} Rente, Alter {boot_start_alter}→{boot_renten_alter}→{boot_end_alter} (Reiter 2–5 nutzen weiter die Seitenleiste).</span></div>',
                 unsafe_allow_html=True,
             )
             with c_ov2:
                 if st.button("Seitenleiste wiederherstellen", key="det_override_reset_top", use_container_width=True):
-                    st.session_state["det_override_spar"] = None
-                    st.session_state["det_override_rente"] = None
-                    st.session_state["det_override_info"] = None
-                    st.session_state.pop("det_quick_in_rente", None)
-                    st.session_state.pop("det_quick_in_spar", None)
+                    _reset_det_override()
                     st.rerun()
 
-        with st.expander("Schnellrechner: Deterministische Sparrate oder Rente berechnen und für diesen Reiter setzen", expanded=det_override_aktiv):
-            st.caption(
-                f"Berechnet bei fester Rendite ({_fmt_num(det_rendite_pct, 2)} % p.a., {det_anspar_j} J. Einzahlung + {det_entn_j} J. Entnahme) "
-                f"sowohl die mögliche Monatsrente als auch die benötigte Sparrate für alle fünf Produkte ({darstellung}) "
-                f"und übernimmt das gewählte Referenzprodukt auf Knopfdruck für den gesamten Reiter."
-            )
-            dc_mode = st.radio(
-                "Was soll der Schnellrechner für Reiter 1 setzen?",
-                ["Wunschrente vorgeben → benötigte Sparrate berechnen & setzen", "Sparrate vorgeben → mögliche Rente berechnen & setzen"],
-                horizontal=True,
-                key="det_quick_mode",
-                help="Rückwärtsrechnung: ermittelt die nötige Start-Sparrate für deine Wunschrente. Vorwärtsrechnung: ermittelt die erreichbare Monatsrente bei deiner Sparrate.",
-            )
-            dc_modus_key = "sparrate" if dc_mode.startswith("Wunschrente") else "rente"
-
-            dc_col1, dc_col2, dc_col3, dc_col4 = st.columns([1.45, 1.0, 1.0, 1.0])
-            dc_ref_prod = dc_col1.selectbox(
-                "Referenzprodukt für Übernahme",
-                STRATEGIEN_REIHENFOLGE,
-                index=0,
-                key="det_quick_ref_prod",
-                help="Für dieses Produkt wird der berechnete Wert (Sparrate oder Rente) beim Klick auf den Übernahme-Button für den gesamten Reiter 1 gesetzt.",
-            )
-            dc_in_spar = dc_col2.number_input(
-                "Start-Sparrate (€/M., real)",
-                min_value=25, max_value=25000, value=int(round(det_spar_tab1)), step=25,
-                key="det_quick_in_spar",
-                help="Monatliche Start-Sparrate heute in realer Kaufkraft (Grundlage für die Berechnung der möglichen Monatsrente).",
-            )
-            dc_in_rente = dc_col3.number_input(
-                "Wunsch-Rente (€/M., real)",
-                min_value=100, max_value=35000, value=int(round(det_rente_tab1)), step=50,
-                key="det_quick_in_rente",
-                help="Gewünschte monatliche Netto-Rente in heutiger Kaufkraft (Grundlage für die Berechnung der benötigten Sparrate).",
-            )
-            dc_ziel_rest = dc_col4.number_input(
-                "Ziel-Restvermögen (€, real)",
-                min_value=0, max_value=10000000, value=0, step=10000,
-                key="det_quick_ziel_rest",
-                help="Gewünschtes Netto-Restkapital am Ende der Entnahme in heutiger Kaufkraft (0 Euro = vollständiger, planmäßiger Kapitalverzehr).",
-            )
-
-            det_calc_res = _c_det_calc(
-                det_rendite_pct / 100.0, det_anspar_j, det_entn_j, int(boot_renten_alter),
-                makro, steuer, kosten, float(dc_in_spar), float(dc_in_rente), float(dc_ziel_rest), auszahlung,
-            )
-            raw_dc = det_calc_res["raw"]
-            dc_ref_m = raw_dc[dc_ref_prod]
-
-            best_dc_r_s = max(raw_dc.keys(), key=lambda k: raw_dc[k]["sichere_rente_real"])
-            worst_dc_r_s = min(raw_dc.keys(), key=lambda k: raw_dc[k]["sichere_rente_real"])
-            best_dc_s_s = min(raw_dc.keys(), key=lambda k: raw_dc[k]["req_sparrate_real"])
-            worst_dc_s_s = max(raw_dc.keys(), key=lambda k: raw_dc[k]["req_sparrate_real"])
-
-            dc_r_best = raw_dc[best_dc_r_s]["sichere_rente_real"] if is_real else raw_dc[best_dc_r_s]["sichere_rente_nom_start"]
-            dc_r_worst = raw_dc[worst_dc_r_s]["sichere_rente_real"] if is_real else raw_dc[worst_dc_r_s]["sichere_rente_nom_start"]
-            dc_s_best = raw_dc[best_dc_s_s]["req_sparrate_real"]
-            dc_s_worst = raw_dc[worst_dc_s_s]["req_sparrate_real"]
-            dc_s_best_ende = raw_dc[best_dc_s_s]["req_sparrate_nom_ende"]
-            dc_rest_disp = det_calc_res["ziel_restkapital_real"] if is_real else det_calc_res["ziel_restkapital_nom"]
-
-            _render_kpi_grid([
-                (
-                    f"Höchste mögliche Monatsrente ({'real' if is_real else 'nominal Start'})",
-                    f"{_fmt_eur(dc_r_best)}/Monat",
-                    f"Bestes Produkt: {best_dc_r_s} (+{_fmt_eur(dc_r_best - dc_r_worst)}/M. mehr als {worst_dc_r_s})",
-                    True,
-                ),
-                (
-                    "Günstigste benötigte Start-Sparrate",
-                    f"{_fmt_eur(dc_s_best)}/Monat",
-                    (
-                        f"Sparsamstes Produkt: {best_dc_s_s} (spart {_fmt_eur(dc_s_worst - dc_s_best)}/M. gegenüber {worst_dc_s_s})"
-                        if is_real
-                        else f"{best_dc_s_s} (spart {_fmt_eur(dc_s_worst - dc_s_best)}/M. Start; letztes Sparjahr nominal: {_fmt_eur(dc_s_best_ende)}/M.)"
-                    ),
-                    False,
-                ),
-                (
-                    f"Deterministisches Ziel ({'real' if is_real else 'nominal'})",
-                    f"{_fmt_num(det_rendite_pct, 2)} % p.a.",
-                    f"Ziel-Restkapital: {_fmt_eur(dc_rest_disp)} | {det_anspar_j} J. Einzahlung + {det_entn_j} J. Entnahme",
-                    False,
-                ),
-            ])
-
-            if dc_modus_key == "sparrate":
-                dc_neu_spar = round(dc_ref_m["req_sparrate_real"])
-                dc_neu_rente = float(dc_in_rente)
-                rente_lbl_disp = _fmt_eur(dc_neu_rente) if is_real else f"{_fmt_eur(dc_neu_rente * infl_start)} nominal zu Rentenbeginn ({_fmt_eur(dc_neu_rente)} real)"
-                dc_res_txt = (
-                    f"<b>Übernahme-Vorschau ({dc_ref_prod}):</b> Für <b>{rente_lbl_disp}</b> Wunschrente benötigst du deterministisch "
-                    f"<b>{_fmt_eur(dc_neu_spar)}/Monat Start-Sparrate</b>"
-                    + ("" if is_real else f" (steigt bei {_fmt_num(dyn_spar_pct, 1)} % Dynamik bis ins letzte Sparjahr nominal auf {_fmt_eur(dc_ref_m['req_sparrate_nom_ende'])}/M.)")
-                    + f" bei {_fmt_eur(dc_rest_disp)} Ziel-Restkapital ({unit_short})."
-                )
-                dc_btn_lbl = f"Sparrate ({_fmt_eur(dc_neu_spar)}) & Rente ({_fmt_eur(dc_neu_rente)} real) für Reiter 1 setzen"
-                dc_info_tag = f"{dc_ref_prod} (Ziel: {_fmt_eur(dc_neu_rente)} real Rente, Rest {_fmt_eur(dc_ziel_rest)} real)"
-            else:
-                dc_neu_spar = float(dc_in_spar)
-                dc_neu_rente = round(dc_ref_m["sichere_rente_real"])
-                rente_erg_disp = (
-                    f"{_fmt_eur(dc_neu_rente)}/Monat (real)"
-                    if is_real
-                    else f"{_fmt_eur(dc_ref_m['sichere_rente_nom_start'])}/Monat nominal zu Rentenbeginn ({_fmt_eur(dc_ref_m['sichere_rente_nom_ende'])}/M. am Ende; {_fmt_eur(dc_neu_rente)} real)"
-                )
-                dc_res_txt = (
-                    f"<b>Übernahme-Vorschau ({dc_ref_prod}):</b> Mit <b>{_fmt_eur(dc_neu_spar)}/Monat Start-Sparrate</b> sind deterministisch "
-                    f"<b>{rente_erg_disp}</b> über {det_entn_j} Jahre möglich (Ziel-Restkapital: {_fmt_eur(dc_rest_disp)}, {unit_short})."
-                )
-                dc_btn_lbl = f"Sparrate ({_fmt_eur(dc_neu_spar)}) & Rente ({_fmt_eur(dc_neu_rente)} real) für Reiter 1 setzen"
-                dc_info_tag = f"{dc_ref_prod} (Sparrate {_fmt_eur(dc_neu_spar)} real, Rest {_fmt_eur(dc_ziel_rest)} real)"
-
+        with st.expander("Schnellrechner: Gleichung nach 1 oder 2 Zielgrößen auflösen und für Reiter 1 setzen", expanded=det_override_aktiv):
             st.markdown(
-                _step_html(
-                    f"Kurze Einordnung (Deterministischer Schnellrechner, {darstellung})",
-                    f"{dc_res_txt}<br>"
-                    f"<b>Vergleichsgrafik:</b> Links siehst du die maximal mögliche Netto-Rente bei {_fmt_eur(dc_in_spar)}/M. Start-Sparrate, "
-                    f"rechts die benötigte Start-Sparrate für {_fmt_eur(dc_in_rente if is_real else dc_in_rente * infl_start)}/M. Wunschrente ({'real' if is_real else 'nominal Start'}). "
-                    f"Nach dem Klick auf den Übernahme-Button aktualisieren sich alle Grafiken, Tabellen und Tornados auf diesem Reiter.",
+                _guide_html(
+                    "<b>So funktioniert der Gleichungs-Schnellrechner:</b> Deine Planung verbindet 5 Größen – "
+                    "<b>Sparrate</b>, <b>Monatsrente</b>, <b>Ziel-Restvermögen</b>, <b>Anspardauer (Rentenbeginn)</b> und <b>Auszahlungsdauer (Rentenbezugszeit)</b>. "
+                    "Wähle <b>1 Zielgröße</b> für eine eindeutige Lösung (z. B. Sparrate fest → maximale Rente, bei der das beste Produkt bis aufs Restvermögen durchhält) "
+                    "oder <b>2 Zielgrößen</b> für eine Trade-off-Kurve mit wählbarem Zielpunkt."
                 ),
                 unsafe_allow_html=True,
             )
 
-            dc_b1, dc_b2 = st.columns([2.2, 1.0])
-            if dc_b1.button(dc_btn_lbl, type="primary", key="det_quick_apply", use_container_width=True):
-                st.session_state["det_override_spar"] = float(dc_neu_spar)
-                st.session_state["det_override_rente"] = float(dc_neu_rente)
-                st.session_state["det_override_info"] = dc_info_tag
-                st.session_state.pop("det_quick_in_rente", None)
-                st.session_state.pop("det_quick_in_spar", None)
-                st.rerun()
-            if dc_b2.button("Auf Seitenleiste zurücksetzen", key="det_quick_reset", use_container_width=True, disabled=not det_override_aktiv):
-                st.session_state["det_override_spar"] = None
-                st.session_state["det_override_rente"] = None
-                st.session_state["det_override_info"] = None
-                st.session_state.pop("det_quick_in_rente", None)
-                st.session_state.pop("det_quick_in_spar", None)
-                st.rerun()
+            c_sr_top1, c_sr_top2 = st.columns([1.85, 1.35])
+            sr_anzahl_lbl = c_sr_top1.radio(
+                "Nach wie vielen Zielgrößen soll aufgelöst werden?",
+                ["1 Zielgröße (eindeutige Lösung)", "2 Zielgrößen (Trade-off-Kurve & Zielpunkt wählen)"],
+                horizontal=True,
+                key="sr_anzahl_ziele_v22",
+                help=(
+                    "1 Zielgröße: Du gibst 4 Größen fest vor; der Rechner löst exakt nach der 5. Größe für alle 5 Produkte auf.\n"
+                    "2 Zielgrößen: Du gibst 3 Größen fest vor; der Rechner zeigt die Lösungskurve (Trade-off) zwischen beiden freien Größen für alle 5 Produkte und lässt dich einen konkreten Punkt für Reiter 1 übernehmen."
+                ),
+            )
+            sr_ist_2ziele = sr_anzahl_lbl.startswith("2 Zielgrößen")
 
-            st.plotly_chart(
-                plot_sparraten_renten_vergleich_plotly(det_calc_res, "Deterministischer Schnellrechner", is_real),
-                use_container_width=True, config=PLOTLY_CONFIG, theme=None,
+            ref_options = ["Bestes Produkt (automatisch)"] + STRATEGIEN_REIHENFOLGE
+            sr_ref_auswahl = c_sr_top2.selectbox(
+                "Referenzprodukt für Übernahme in Reiter 1",
+                ref_options,
+                index=0,
+                key="sr_ref_prod_v22",
+                help=(
+                    "Bestes Produkt (automatisch): Übernimmt immer den Wert des Produkts, das dein Ziel am besten erfüllt "
+                    "(höchste Monatsrente, niedrigste Sparrate, höchstes Restvermögen, längste Rentenbezugszeit oder frühester Rentenbeginn). "
+                    "Alternativ kannst du ein konkretes Einzelprodukt als Maßstab wählen."
+                ),
             )
 
-            st.dataframe(
-                det_calc_res["df_real"] if is_real else det_calc_res["df_nom"],
-                use_container_width=True, hide_index=True,
-            )
+            if not sr_ist_2ziele:
+                sr_z1 = st.selectbox(
+                    "Zielgröße (wonach soll aufgelöst werden?)",
+                    SCHNELLRECHNER_VAR_ORDER,
+                    index=0,
+                    format_func=lambda k: SCHNELLRECHNER_VARS[k]["label"],
+                    key="sr_ziel1_single_v22",
+                    help=(
+                        "Wähle die gesuchte Variable – alle anderen 4 Größen gibst du darunter fest vor:\n"
+                        "• Monatliche Netto-Rente: Sparrate, Restvermögen & Zeiten fest → maximale Rente bis aufs Restvermögen.\n"
+                        "• Start-Sparrate: Wunschrente, Restvermögen & Zeiten fest → benötigte monatliche Sparrate.\n"
+                        "• Ziel-Restvermögen: Alle übrigen Größen fest → verbleibendes Netto-Kapital am Ende.\n"
+                        "• Auszahlungsdauer / Rentenbezugszeit: Wie viele Jahre reicht das Geld bis aufs Restvermögen?\n"
+                        "• Anspardauer bis Rentenbeginn: Nach wie vielen Sparjahren kannst du frühestens in Rente gehen?"
+                    ),
+                )
+                sr_ziele_set = {sr_z1}
+                sr_z2 = None
+            else:
+                cz1, cz2 = st.columns(2)
+                sr_z1 = cz1.selectbox(
+                    "Zielgröße 1 (X-Achse / frei auf der Kurve wählbar)",
+                    SCHNELLRECHNER_VAR_ORDER,
+                    index=1,  # Default: Sparrate auf X
+                    format_func=lambda k: SCHNELLRECHNER_VARS[k]["label"],
+                    key="sr_ziel1_pair_v22",
+                    help="Erste freie Variable: wird auf der horizontalen Achse variiert; unten wählst du deinen Wunschwert für die Übernahme.",
+                )
+                z2_opts = [k for k in SCHNELLRECHNER_VAR_ORDER if k != sr_z1]
+                sr_z2 = cz2.selectbox(
+                    "Zielgröße 2 (Y-Achse / wird exakt aufgelöst)",
+                    z2_opts,
+                    index=0,  # Default: Rente auf Y
+                    format_func=lambda k: SCHNELLRECHNER_VARS[k]["label"],
+                    key="sr_ziel2_pair_v22",
+                    help="Zweite freie Variable: wird für jeden Wert von Zielgröße 1 exakt über alle 5 Produkte berechnet.",
+                )
+                sr_ziele_set = {sr_z1, sr_z2}
+
+            # --- 5-VARIABLEN-LEISTE: FESTE VORGABEN VS. AUFZULOESENDE ZIELGROESSE(N) ---
+            c_v1, c_v2, c_v3, c_v4, c_v5 = st.columns(5)
+
+            def _render_target_badge(col_obj: Any, var_key: str) -> None:
+                is_second = (sr_ist_2ziele and var_key == sr_z2)
+                tag_txt = (
+                    "Zielgröße 1 (X-Achse)"
+                    if (sr_ist_2ziele and var_key == sr_z1)
+                    else ("Zielgröße 2 (wird aufgelöst)" if is_second else "Zielgröße (wird aufgelöst)")
+                )
+                cls_extra = " sr-t2" if is_second else ""
+                col_obj.markdown(
+                    f'<div class="sr-target-box{cls_extra}">'
+                    f'<div class="sr-target-k">{tag_txt}</div>'
+                    f'<div class="sr-target-v">{SCHNELLRECHNER_VARS[var_key]["kurz"]}</div>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+
+            if "sparrate" in sr_ziele_set:
+                _render_target_badge(c_v1, "sparrate")
+                sr_in_spar = float(det_spar_tab1)
+            else:
+                sr_in_spar = float(c_v1.number_input(
+                    "Start-Sparrate (€/M., real)",
+                    min_value=25, max_value=25000, value=int(round(det_spar_tab1)), step=25,
+                    key="sr_in_spar",
+                    help=SCHNELLRECHNER_VARS["sparrate"]["help"],
+                ))
+
+            if "rente" in sr_ziele_set:
+                _render_target_badge(c_v2, "rente")
+                sr_in_rente = float(det_rente_tab1)
+            else:
+                sr_in_rente = float(c_v2.number_input(
+                    "Monatsrente (€/M., real)",
+                    min_value=50, max_value=35000, value=int(round(det_rente_tab1)), step=50,
+                    key="sr_in_rente",
+                    help=SCHNELLRECHNER_VARS["rente"]["help"],
+                ))
+
+            if "rest" in sr_ziele_set:
+                _render_target_badge(c_v3, "rest")
+                sr_in_rest = 0.0
+            else:
+                sr_in_rest = float(c_v3.number_input(
+                    "Ziel-Restvermögen (€, real)",
+                    min_value=0, max_value=10000000, value=0, step=10000,
+                    key="sr_in_rest",
+                    help=SCHNELLRECHNER_VARS["rest"]["help"],
+                ))
+
+            if "anspar" in sr_ziele_set:
+                _render_target_badge(c_v4, "anspar")
+                sr_in_anspar = int(det_anspar_tab1)
+            else:
+                sr_in_anspar = int(c_v4.number_input(
+                    "Anspardauer (Jahre)",
+                    min_value=1, max_value=65, value=int(det_anspar_tab1), step=1,
+                    key="sr_in_anspar",
+                    help=SCHNELLRECHNER_VARS["anspar"]["help"],
+                ))
+                c_v4.caption(f"→ Rente ab Alter {int(boot_start_alter) + sr_in_anspar}")
+
+            if "entnahme" in sr_ziele_set:
+                _render_target_badge(c_v5, "entnahme")
+                sr_in_entn = int(det_entn_tab1)
+            else:
+                sr_in_entn = int(c_v5.number_input(
+                    "Auszahlungsdauer (Jahre)",
+                    min_value=1, max_value=65, value=int(det_entn_tab1), step=1,
+                    key="sr_in_entn",
+                    help=SCHNELLRECHNER_VARS["entnahme"]["help"],
+                ))
+                if "anspar" not in sr_ziele_set:
+                    c_v5.caption(f"→ Bis Alter {int(boot_start_alter) + sr_in_anspar + sr_in_entn}")
+
+            # --- AUSWERTUNG: FALL A (1 ZIELGROESSE) VS. FALL B (2 ZIELGROESSEN) ---
+            if not sr_ist_2ziele:
+                res_1 = _c_det_1ziel(
+                    sr_z1, det_rendite_pct / 100.0, int(boot_start_alter),
+                    sr_in_anspar, sr_in_entn, sr_in_spar, sr_in_rente, sr_in_rest,
+                    makro, steuer, kosten, auszahlung,
+                )
+                best_s_1 = res_1["best_strategie"]
+                worst_s_1 = res_1["sorted_strats"][-1]
+                ziel_prod_1 = best_s_1 if sr_ref_auswahl.startswith("Bestes Produkt") else sr_ref_auswahl
+                d_ref_1 = res_1["ergebnisse"][ziel_prod_1]
+                d_best_1 = res_1["ergebnisse"][best_s_1]
+                d_worst_1 = res_1["ergebnisse"][worst_s_1]
+
+                v_best_1 = d_best_1["wert_real"] if is_real else d_best_1["wert_nom"]
+                v_worst_1 = d_worst_1["wert_real"] if is_real else d_worst_1["wert_nom"]
+                v_ref_1 = d_ref_1["wert_real"] if is_real else d_ref_1["wert_nom"]
+                v_m1 = SCHNELLRECHNER_VARS[sr_z1]
+                einh_1 = v_m1["einheit_real"] if is_real else v_m1["einheit_nom"]
+
+                if (v_best_1 is not None) and (v_worst_1 is not None):
+                    abstand_1 = abs(v_best_1 - v_worst_1)
+                    abstand_txt_1 = (
+                        f"{_fmt_num(abstand_1, 1)} J. Unterschied zu {worst_s_1}"
+                        if sr_z1 in ("entnahme", "anspar")
+                        else f"{_fmt_eur(abstand_1)} Unterschied zu {worst_s_1}"
+                    )
+                else:
+                    abstand_txt_1 = f"Vergleich zu {worst_s_1}"
+
+                _render_kpi_grid([
+                    (
+                        f"Bestes Produkt ({v_m1['kurz']}, {einh_1})",
+                        _fmt_sr_val(sr_z1, v_best_1, int(boot_start_alter), d_best_1["renten_alter_eff"]),
+                        f"{best_s_1} | {abstand_txt_1}",
+                        True,
+                    ),
+                    (
+                        f"Gewählte Übernahme-Referenz ({ziel_prod_1})",
+                        _fmt_sr_val(sr_z1, v_ref_1, int(boot_start_alter), d_ref_1["renten_alter_eff"]),
+                        d_ref_1["status"],
+                        False,
+                    ),
+                    (
+                        "Komplettes Szenario für Reiter 1",
+                        f"Alter {boot_start_alter} → {d_ref_1['renten_alter_eff']} → {d_ref_1['end_alter_eff']}",
+                        f"Sparrate: {_fmt_eur(d_ref_1['sparrate_eff'])}/M. | Rente: {_fmt_eur(d_ref_1['rente_eff'])}/M. | Rest: {_fmt_eur(d_ref_1['rest_eff_real'])} real",
+                        False,
+                    ),
+                ])
+
+                # Referenzlinie im Balkendiagramm (aktueller Wert aus Seitenleiste)
+                ref_line_map = {
+                    "rente": (float(ziel_entnahme_real) if is_real else float(ziel_entnahme_real) * ((1.0 + makro.inflation_pa) ** sr_in_anspar), f"Seitenleiste: {_fmt_eur(ziel_entnahme_real)} real"),
+                    "sparrate": (float(start_budget_real), f"Seitenleiste: {_fmt_eur(start_budget_real)}/M."),
+                    "entnahme": (float(det_entn_j), f"Seitenleiste: {det_entn_j} J."),
+                    "anspar": (float(det_anspar_j), f"Seitenleiste: {det_anspar_j} J."),
+                    "rest": (None, ""),
+                }
+                rl_val, rl_lbl = ref_line_map[sr_z1]
+
+                st.plotly_chart(
+                    plot_schnellrechner_1ziel_plotly(res_1, is_real, ref_linie_val=rl_val, ref_linie_lbl=rl_lbl),
+                    use_container_width=True, config=PLOTLY_CONFIG, theme=None,
+                )
+
+                sr_can_apply_1 = bool(d_ref_1["erreichbar"] and d_ref_1["wert_real"] is not None)
+                btn_lbl_1 = (
+                    f"Lösung übernehmen ({ziel_prod_1}: {_fmt_eur(d_ref_1['sparrate_eff'])}/M. Sparen, "
+                    f"{_fmt_eur(d_ref_1['rente_eff'])}/M. Rente, Alter {boot_start_alter}→{d_ref_1['renten_alter_eff']}→{d_ref_1['end_alter_eff']})"
+                )
+                dc_b1, dc_b2 = st.columns([2.4, 1.0])
+                if dc_b1.button(btn_lbl_1, type="primary", key="det_quick_apply_1z", use_container_width=True, disabled=not sr_can_apply_1):
+                    st.session_state["det_override_spar"] = float(round(d_ref_1["sparrate_eff"]))
+                    st.session_state["det_override_rente"] = float(round(d_ref_1["rente_eff"]))
+                    st.session_state["det_override_anspar"] = int(d_ref_1["anspar_eff"])
+                    st.session_state["det_override_entn"] = int(d_ref_1["entnahme_eff"])
+                    st.session_state["det_override_info"] = (
+                        f"{ziel_prod_1} – aufgelöst nach {v_m1['kurz']} (Ziel-Rest {_fmt_eur(d_ref_1['rest_eff_real'])} real)"
+                    )
+                    for k_clr in ("sr_in_spar", "sr_in_rente", "sr_in_anspar", "sr_in_entn"):
+                        st.session_state.pop(k_clr, None)
+                    st.rerun()
+                if dc_b2.button("Auf Seitenleiste zurücksetzen", key="det_quick_reset_1z", use_container_width=True, disabled=not det_override_aktiv):
+                    _reset_det_override()
+                    st.rerun()
+
+                with st.expander(f"Ergebnis-Tabelle aller 5 Produkte ({v_m1['kurz']}, {darstellung})", expanded=False):
+                    st.dataframe(res_1["df_real"] if is_real else res_1["df_nom"], use_container_width=True, hide_index=True)
+
+            else:
+                # --- FALL B: 2 ZIELGROESSEN (TRADE-OFF-KURVE + ZIELPUNKT-AUSWAHL) ---
+                basis_map_2z = {
+                    "sparrate": sr_in_spar,
+                    "rente": sr_in_rente,
+                    "rest": max(100_000.0, sr_in_rest),
+                    "entnahme": float(sr_in_entn),
+                    "anspar": float(sr_in_anspar),
+                }
+                x_grid_2z = tuple(_baue_2ziel_grid(sr_z1, basis_map_2z[sr_z1], int(boot_start_alter), sr_in_anspar))
+
+                res_2 = _c_det_2ziele(
+                    sr_z1, sr_z2, x_grid_2z,
+                    det_rendite_pct / 100.0, int(boot_start_alter),
+                    sr_in_anspar, sr_in_entn, sr_in_spar, sr_in_rente, sr_in_rest,
+                    makro, steuer, kosten, auszahlung,
+                )
+
+                m1_2 = SCHNELLRECHNER_VARS[sr_z1]
+                m2_2 = SCHNELLRECHNER_VARS[sr_z2]
+                st.markdown(f"**Zielpunkt auf der Trade-off-Kurve auswählen ({m1_2['kurz']} → löst {m2_2['kurz']} auf):**")
+
+                # Frei waehlbarer Zielpunkt fuer Zielgroesse 1 (mit exakter Live-Aufloesung von Zielgroesse 2)
+                bounds_2z = {
+                    "sparrate": (25, 15000, int(round(det_spar_tab1)), 25, 1, "€"),
+                    "rente": (100, 25000, int(round(det_rente_tab1)), 50, 10, "€"),
+                    "rest": (0, 2000000, 0, 25000, 5000, "€"),
+                    "entnahme": (5, 65, int(det_entn_tab1), 1, 1, "J."),
+                    "anspar": (5, 60, int(det_anspar_tab1), 1, 1, "J."),
+                }
+                b_lo, b_hi, b_def, b_st, b_ex, b_u = bounds_2z[sr_z1]
+                chosen_x_val = float(_slider_mit_eingabe(
+                    f"Wunschwert für Zielgröße 1: {m1_2['label']}",
+                    b_lo, b_hi, b_def, b_st,
+                    key=f"sr_2z_pick_{sr_z1}",
+                    exact_step=b_ex, unit=b_u,
+                    help_text=(
+                        f"Wähle hier deinen konkreten Wunschwert für {m1_2['kurz']}. "
+                        f"Der Rechner löst dafür live exakt {m2_2['kurz']} auf und markiert diesen Punkt mit einem gelben Stern in der Trade-off-Grafik."
+                    ),
+                ))
+
+                # Exakte 1-Ziel-Aufloesung von sr_z2 exakt am gewaehlten Punkt chosen_x_val
+                aj_pt = int(round(chosen_x_val)) if sr_z1 == "anspar" else sr_in_anspar
+                ej_pt = int(round(chosen_x_val)) if sr_z1 == "entnahme" else sr_in_entn
+                sp_pt = float(chosen_x_val) if sr_z1 == "sparrate" else sr_in_spar
+                rt_pt = float(chosen_x_val) if sr_z1 == "rente" else sr_in_rente
+                rs_pt = float(chosen_x_val) if sr_z1 == "rest" else sr_in_rest
+
+                res_pt = _c_det_1ziel(
+                    sr_z2, det_rendite_pct / 100.0, int(boot_start_alter),
+                    aj_pt, ej_pt, sp_pt, rt_pt, rs_pt,
+                    makro, steuer, kosten, auszahlung,
+                )
+                best_s_pt = res_pt["best_strategie"]
+                ziel_prod_pt = best_s_pt if sr_ref_auswahl.startswith("Bestes Produkt") else sr_ref_auswahl
+                d_pt = res_pt["ergebnisse"][ziel_prod_pt]
+                y_pt_disp = d_pt["wert_real"] if is_real else d_pt["wert_nom"]
+
+                _render_kpi_grid([
+                    (
+                        f"Gewählt: {m1_2['kurz']}",
+                        _fmt_sr_val(sr_z1, chosen_x_val, int(boot_start_alter), d_pt["renten_alter_eff"]),
+                        f"Frei auf der Trade-off-Kurve gewählt",
+                        False,
+                    ),
+                    (
+                        f"Aufgelöst: {m2_2['kurz']} ({ziel_prod_pt})",
+                        _fmt_sr_val(sr_z2, y_pt_disp, int(boot_start_alter), d_pt["renten_alter_eff"]),
+                        d_pt["status"],
+                        True,
+                    ),
+                    (
+                        "Komplettes Szenario für Reiter 1",
+                        f"Alter {boot_start_alter} → {d_pt['renten_alter_eff']} → {d_pt['end_alter_eff']}",
+                        f"Sparrate: {_fmt_eur(d_pt['sparrate_eff'])}/M. | Rente: {_fmt_eur(d_pt['rente_eff'])}/M. | Rest: {_fmt_eur(d_pt['rest_eff_real'])} real",
+                        False,
+                    ),
+                ])
+
+                st.plotly_chart(
+                    plot_schnellrechner_2ziele_plotly(res_2, chosen_x_val, y_pt_disp, ziel_prod_pt, is_real),
+                    use_container_width=True, config=PLOTLY_CONFIG, theme=None,
+                )
+
+                sr_can_apply_2 = bool(d_pt["erreichbar"] and d_pt["wert_real"] is not None)
+                btn_lbl_2 = (
+                    f"Zielpunkt übernehmen ({ziel_prod_pt}: {_fmt_eur(d_pt['sparrate_eff'])}/M. Sparen, "
+                    f"{_fmt_eur(d_pt['rente_eff'])}/M. Rente, Alter {boot_start_alter}→{d_pt['renten_alter_eff']}→{d_pt['end_alter_eff']})"
+                )
+                dc_b1, dc_b2 = st.columns([2.4, 1.0])
+                if dc_b1.button(btn_lbl_2, type="primary", key="det_quick_apply_2z", use_container_width=True, disabled=not sr_can_apply_2):
+                    st.session_state["det_override_spar"] = float(round(d_pt["sparrate_eff"]))
+                    st.session_state["det_override_rente"] = float(round(d_pt["rente_eff"]))
+                    st.session_state["det_override_anspar"] = int(d_pt["anspar_eff"])
+                    st.session_state["det_override_entn"] = int(d_pt["entnahme_eff"])
+                    st.session_state["det_override_info"] = (
+                        f"{ziel_prod_pt} – Trade-off {m1_2['kurz']} vs. {m2_2['kurz']} (Rest {_fmt_eur(d_pt['rest_eff_real'])} real)"
+                    )
+                    for k_clr in ("sr_in_spar", "sr_in_rente", "sr_in_anspar", "sr_in_entn"):
+                        st.session_state.pop(k_clr, None)
+                    st.rerun()
+                if dc_b2.button("Auf Seitenleiste zurücksetzen", key="det_quick_reset_2z", use_container_width=True, disabled=not det_override_aktiv):
+                    _reset_det_override()
+                    st.rerun()
+
+                with st.expander(f"Trade-off-Tabelle aller 5 Produkte ({m1_2['kurz']} → {m2_2['kurz']}, {darstellung})", expanded=False):
+                    st.dataframe(res_2["df_real"] if is_real else res_2["df_nom"], use_container_width=True, hide_index=True)
 
         st.markdown(
-            f'<div class="info-panel"><b>Deterministisches Referenzmodell mit fester Verzinsung ({_fmt_num(det_rendite_pct, 2)} Prozent p.a., {det_anspar_j} J. Anspar + {det_entn_j} J. Entnahme):</b> '
+            f'<div class="info-panel"><b>Deterministisches Referenzmodell mit fester Verzinsung ({_fmt_num(det_rendite_pct, 2)} Prozent p.a., Alter {boot_start_alter} → {det_renten_alter_tab1} → {det_end_alter_tab1}):</b> '
             f'Aktive Start-Sparrate: <b>{_fmt_eur(det_spar_tab1)} pro Monat (real)</b> · '
             f'Ziel-Rente: <b>{_fmt_eur(det_rente_tab1)} pro Monat (real)</b> '
             f'(entspricht bei im Mittel {_fmt_num(inflation_pct, 1)} Prozent Inflation nominal rund <b>{_fmt_eur(det_rente_tab1 * infl_start)}</b> zu '
@@ -9708,23 +10785,23 @@ def main() -> None:
         # ---------------------------------------------------------------------
         st.header(f"1. Auf einen Blick: Einzahlungen, Monatsrente & Gesamtbilanz ({darstellung})")
         cf_det_map = _baue_cf_map_aus_det(det_res, is_real)
-        det_alter_axis = np.arange(int(boot_start_alter) + 1, int(boot_end_alter) + 1, dtype=float)
+        det_alter_axis = np.arange(int(boot_start_alter) + 1, int(det_end_alter_tab1) + 1, dtype=float)
         render_ueberblick_gesamtbilanz_block(
             cf_map=cf_det_map,
             x_ages=det_alter_axis,
             start_alter=int(boot_start_alter),
-            renten_alter=int(boot_renten_alter),
-            anspar_j=det_anspar_j,
+            renten_alter=int(det_renten_alter_tab1),
+            anspar_j=det_anspar_tab1,
             wunsch_rente_real=det_rente_tab1,
             makro=makro,
             kontext_titel_scatter="Deterministisch: Monatliche Sparrate & ausgezahlte Netto-Rente nach Produkt",
             kontext_titel_bilanz="Deterministisch: Gesamtbilanz aller 5 Produkte (Was ging rein → Was geht raus)",
             kontext_sub=(
-                f"Feste Rendite {_fmt_num(det_rendite_pct, 2)} % p.a. | Alter {boot_start_alter} → {boot_renten_alter} → {boot_end_alter} | "
+                f"Feste Rendite {_fmt_num(det_rendite_pct, 2)} % p.a. | Alter {boot_start_alter} → {det_renten_alter_tab1} → {det_end_alter_tab1} | "
                 f"{ausz_badge_txt}"
             ),
-            eckdaten_wert=f"Alter {boot_start_alter} → {boot_renten_alter} → {boot_end_alter}",
-            eckdaten_sub=f"{det_anspar_j} J. Sparen + {det_entn_j} J. Rente | Feste Rendite {_fmt_num(det_rendite_pct, 2)} % p.a.",
+            eckdaten_wert=f"Alter {boot_start_alter} → {det_renten_alter_tab1} → {det_end_alter_tab1}",
+            eckdaten_sub=f"{det_anspar_tab1} J. Sparen + {det_entn_tab1} J. Rente | Feste Rendite {_fmt_num(det_rendite_pct, 2)} % p.a.",
             ausz_kurz_txt=ausz_badge_txt,
             is_real=is_real,
             key_prefix="tab1_ov",
@@ -9751,7 +10828,7 @@ def main() -> None:
         order_det = sorted(det_res.keys(), key=lambda k: det_res[k][g_key], reverse=True)
         st.plotly_chart(
             plot_deterministischer_verlauf_plotly(
-                det_res, det_jahre_x, det_anspar_j, det_rendite_pct / 100.0, is_real,
+                det_res, det_jahre_x, det_anspar_tab1, det_rendite_pct / 100.0, is_real,
                 start_alter=int(boot_start_alter),
             ),
             use_container_width=True, config=PLOTLY_CONFIG, theme=None,
@@ -9830,12 +10907,12 @@ def main() -> None:
             fd=cf_det_map[det_detail_prod],
             fokus_produkt=det_detail_prod,
             x_years=det_alter_axis,
-            split_x=float(boot_renten_alter) + 0.5,
-            anspar_j=det_anspar_j,
+            split_x=float(det_renten_alter_tab1) + 0.5,
+            anspar_j=det_anspar_tab1,
             x_title="Lebensalter (Jahre)",
             kontext_titel="Zahlungsströme im Lebensverlauf (Rein vs. Raus)",
             kontext_sub=(
-                f"Feste Rendite {_fmt_num(det_rendite_pct, 2)} % p.a. | Alter {boot_start_alter} → {boot_renten_alter} → {boot_end_alter} | "
+                f"Feste Rendite {_fmt_num(det_rendite_pct, 2)} % p.a. | Alter {boot_start_alter} → {det_renten_alter_tab1} → {det_end_alter_tab1} | "
                 f"{ausz_badge_txt}"
             ),
             is_real=is_real,
@@ -9862,8 +10939,8 @@ def main() -> None:
         )
         if tornado_modus.startswith("Einzelprodukt"):
             df_tornado_single = _c_tornado(
-                det_rendite_pct / 100.0, det_anspar_j, det_entn_j,
-                det_spar_tab1, det_rente_tab1, int(boot_renten_alter),
+                det_rendite_pct / 100.0, det_anspar_tab1, det_entn_tab1,
+                det_spar_tab1, det_rente_tab1, int(det_renten_alter_tab1),
                 makro, steuer, kosten,
                 prod_a=det_detail_prod, prod_b=None, ausz=auszahlung,
             )
@@ -9902,8 +10979,8 @@ def main() -> None:
                     unsafe_allow_html=True,
                 )
                 df_tornado_cmp = _c_tornado(
-                    det_rendite_pct / 100.0, det_anspar_j, det_entn_j,
-                    det_spar_tab1, det_rente_tab1, int(boot_renten_alter),
+                    det_rendite_pct / 100.0, det_anspar_tab1, det_entn_tab1,
+                    det_spar_tab1, det_rente_tab1, int(det_renten_alter_tab1),
                     makro, steuer, kosten,
                     prod_a=cmp_prod_a, prod_b=cmp_prod_b, ausz=auszahlung,
                 )
@@ -9978,8 +11055,8 @@ def main() -> None:
             det_rendite_pct / 100.0,
             det_anspar_j,
             int(boot_renten_alter),
-            det_spar_tab1,
-            det_rente_tab1,
+            float(start_budget_real),
+            float(ziel_entnahme_real),
             makro,
             steuer,
             kosten,
@@ -10009,7 +11086,7 @@ def main() -> None:
             start_alter=int(prod_cmp["start_alter_eff"]),
             renten_alter=int(prod_cmp["renten_alter"]),
             anspar_j=int(prod_cmp["anspar_jahre"]),
-            wunsch_rente_real=det_rente_tab1,
+            wunsch_rente_real=float(ziel_entnahme_real),
             makro=makro,
             kontext_titel_scatter=f"Leibrenten-Vergleich ({lr_mod_kurz}): Monatliche Sparrate & ausgezahlte Netto-Rente bis Alter 105",
             kontext_titel_bilanz=f"Leibrenten-Vergleich ({lr_mod_kurz}): Gesamtbilanz bis Alter 105 (Was ging rein → Was geht raus)",
@@ -10120,8 +11197,8 @@ def main() -> None:
             det_rendite_pct / 100.0,
             det_anspar_j,
             int(boot_renten_alter),
-            det_spar_tab1,
-            det_rente_tab1,
+            float(start_budget_real),
+            float(ziel_entnahme_real),
             makro,
             steuer,
             kosten,
@@ -10213,8 +11290,8 @@ def main() -> None:
                 det_rendite_pct / 100.0,
                 det_anspar_j,
                 int(boot_renten_alter),
-                det_spar_tab1,
-                det_rente_tab1,
+                float(start_budget_real),
+                float(ziel_entnahme_real),
                 makro,
                 steuer,
                 kosten,
