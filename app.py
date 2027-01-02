@@ -20,7 +20,7 @@ import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_EXCEL = BASE_DIR / "msci_world_timeseries.xlsx"
-CACHE_VERSION = "v23_ux_sidebar_layout_und_chart_polish"
+CACHE_VERSION = "v24_experten_bootstrap_px_und_perf"
 
 # Gesetzliche Ertragsanteilstabelle (§ 22 Nr. 1 Satz 3 Buchst. a Doppelbuchst. bb EStG)
 ERTRAGSANTEIL_TABELLE: Dict[int, float] = {
@@ -2545,11 +2545,11 @@ def berechne_deterministischen_basisverlauf(
     n_anspar_m = anspar_jahre * 12
     n_tot_m = (anspar_jahre + entnahme_jahre) * 12
 
-    dates = pd.date_range("2026-01-01", periods=n_tot_m + 1, freq="MS")
-    jahre_x = np.arange(n_tot_m + 1, dtype=float) / 12.0
+    _m_d = np.arange(n_tot_m + 1, dtype=np.int64)
+    jahre_x = _m_d / 12.0
     p_arr = 100.0 * ((1.0 + feste_rendite_pa) ** jahre_x)
-    y_arr = dates.year.to_numpy()
-    mo_arr = dates.month.to_numpy()
+    y_arr = 2026 + (_m_d // 12)
+    mo_arr = 1 + (_m_d % 12)
     reine_aktien_allo = PortfolioAllokation(1.0, 1.0, 0.0, 0, 1)
 
     det_res = simuliere_pfad(
@@ -2963,11 +2963,11 @@ def berechne_deterministischen_zielrechner(
     """
     n_anspar_m = anspar_jahre * 12
     n_tot_m = (anspar_jahre + entnahme_jahre) * 12
-    dates = pd.date_range("2026-01-01", periods=n_tot_m + 1, freq="MS")
-    jahre_x = np.arange(n_tot_m + 1, dtype=float) / 12.0
+    _m_d = np.arange(n_tot_m + 1, dtype=np.int64)
+    jahre_x = _m_d / 12.0
     p_arr = 100.0 * ((1.0 + feste_rendite_pa) ** jahre_x)
-    y_arr = dates.year.to_numpy()
-    mo_arr = dates.month.to_numpy()
+    y_arr = 2026 + (_m_d // 12)
+    mo_arr = 1 + (_m_d % 12)
     reine_aktien_allo = PortfolioAllokation(1.0, 1.0, 0.0, 0, 1)
 
     ziel_rest = max(0.0, float(ziel_restkapital_real))
@@ -3717,7 +3717,9 @@ def _generiere_bootstrap_pfade_kalibriert(
     n_anspar_m = anspar_jahre * 12
     n_tot_m = (anspar_jahre + entnahme_jahre) * 12
 
-    synth_dates = pd.date_range("2025-01-01", periods=n_tot_m + 1, freq="MS")
+    _m_idx_b = np.arange(n_tot_m + 1, dtype=np.int64)
+    s_years = 2025 + (_m_idx_b // 12)
+    s_months = 1 + (_m_idx_b % 12)
     rng = np.random.default_rng(seed)
 
     base_mu_m = float(np.mean(log_ret))
@@ -3728,7 +3730,11 @@ def _generiere_bootstrap_pfade_kalibriert(
 
     # Volatilitaets-Regime (6-Monats-Zirkular-Volatilitaet -> oberstes Quartil = Stress-Regime)
     ext_ret = np.concatenate([log_ret[-5:], log_ret])
-    roll_vol = np.array([float(np.std(ext_ret[k : k + 6])) for k in range(n_hist)], dtype=float)
+    try:
+        from numpy.lib.stride_tricks import sliding_window_view
+        roll_vol = np.std(sliding_window_view(ext_ret, 6), axis=1)
+    except Exception:
+        roll_vol = np.array([float(np.std(ext_ret[k : k + 6])) for k in range(n_hist)], dtype=float)
     vol_thresh = float(np.percentile(roll_vol, 75))
     stress_mask = roll_vol >= vol_thresh
     stress_idx = np.flatnonzero(stress_mask)
@@ -3852,19 +3858,20 @@ def _generiere_bootstrap_pfade_kalibriert(
         else:
             paths[idx, :] = 100.0 * np.exp(log_p)
 
-    return paths, synth_dates.year.to_numpy(), synth_dates.month.to_numpy()
+    return paths, s_years, s_months
 
 
 def _berechne_pfad_diagnostik(
-    paths: np.ndarray, inflation_pa: float, n_anspar_monate: Optional[int] = None
+    paths: np.ndarray, inflation_pa: float, n_anspar_monate: Optional[int] = None, px_pct: float = 5.0
 ) -> Dict[str, float]:
-    """Berechnet reale Marktdiagnostik inkl. Sequence-of-Returns-Risiko am Rentenstart."""
+    """Berechnet reale Marktdiagnostik inkl. Median- und Px-Pfad-Rendite sowie Rentenstart-Risiko."""
     _, n_pts = paths.shape
     n_m = n_pts - 1
     n_yrs = n_m / 12.0
 
     cagr_nom = (paths[:, -1] / paths[:, 0]) ** (1.0 / n_yrs) - 1.0
     cagr_real = (1.0 + cagr_nom) / (1.0 + inflation_pa) - 1.0
+    q_px = float(np.clip(px_pct, 0.0, 50.0))
 
     m_log_ret = np.diff(np.log(np.maximum(1e-6, paths)), axis=1)
     vola_pa = np.std(m_log_ret, axis=1) * np.sqrt(12.0)
@@ -3898,6 +3905,9 @@ def _berechne_pfad_diagnostik(
         "cagr_real_med": float(np.median(cagr_real) * 100.0),
         "cagr_real_p10": float(np.percentile(cagr_real, 10) * 100.0),
         "cagr_real_p90": float(np.percentile(cagr_real, 90) * 100.0),
+        "px_pct": q_px,
+        "cagr_nom_px": float(np.percentile(cagr_nom, q_px) * 100.0),
+        "cagr_real_px": float(np.percentile(cagr_real, q_px) * 100.0),
         "vola_med": float(np.median(vola_pa) * 100.0),
         "max_dd_med": float(np.median(max_dd) * 100.0),
         "max_dd_p10": float(np.percentile(max_dd, 10) * 100.0),
@@ -4645,6 +4655,11 @@ def berechne_sparraten_und_renten_rechner(
         "verlaeufe_req_nom": verlaeufe_req_nom,
         "verlaeufe_sich_real": verlaeufe_sich_real,
         "verlaeufe_sich_nom": verlaeufe_sich_nom,
+        "markt_diagnostik": (
+            _berechne_pfad_diagnostik(paths_all, makro.inflation_pa, n_anspar_monate=n_anspar_m, px_pct=max_pleite_pct)
+            if methode != "rollierend"
+            else None
+        ),
     }
 
 
@@ -4974,11 +4989,11 @@ def berechne_leibrente_vs_entnahme_vergleich(
     n_entn_m = entn_j * 12
     n_tot_m = n_anspar_m + n_entn_m
 
-    dates = pd.date_range("2026-01-01", periods=n_tot_m + 1, freq="MS")
-    jahre_x = np.arange(n_tot_m + 1, dtype=float) / 12.0
+    _m_d = np.arange(n_tot_m + 1, dtype=np.int64)
+    jahre_x = _m_d / 12.0
     p_arr = 100.0 * ((1.0 + feste_rendite_pa) ** jahre_x)
-    y_arr = dates.year.to_numpy()
-    mo_arr = dates.month.to_numpy()
+    y_arr = 2026 + (_m_d // 12)
+    mo_arr = 1 + (_m_d % 12)
     reine_aktien_allo = PortfolioAllokation(1.0, 1.0, 0.0, 0, 1)
 
     kombi_alt = max(int(renteneintritt_alter) + 1, min(int(max_alter) - 2, int(auszahlung.kombi_verrentung_alter)))
@@ -5308,11 +5323,11 @@ def berechne_teilverrentung_tradeoff(
     n_entn_m = entn_j * 12
     n_tot_m = n_anspar_m + n_entn_m
 
-    dates = pd.date_range("2026-01-01", periods=n_tot_m + 1, freq="MS")
-    jahre_x = np.arange(n_tot_m + 1, dtype=float) / 12.0
+    _m_d = np.arange(n_tot_m + 1, dtype=np.int64)
+    jahre_x = _m_d / 12.0
     p_arr = 100.0 * ((1.0 + feste_rendite_pa) ** jahre_x)
-    y_arr = dates.year.to_numpy()
-    mo_arr = dates.month.to_numpy()
+    y_arr = 2026 + (_m_d // 12)
+    mo_arr = 1 + (_m_d % 12)
     reine_aktien_allo = PortfolioAllokation(1.0, 1.0, 0.0, 0, 1)
 
     kombi_alt = max(int(renteneintritt_alter) + 1, min(int(max_alter) - 2, int(auszahlung.kombi_verrentung_alter)))
@@ -9427,30 +9442,6 @@ def main() -> None:
                 "Für Kapitalerträge im freien Depot kannst du die Abgeltungssteuer darunter direkt auf 27,819 % bzw. 27,995 % anheben."
             ),
         )
-        abg_pct = _slider_mit_eingabe(
-            "Abgeltungssteuer inkl. Soli (%)", 15.0, 40.0, 26.375, 0.125, key="sb_abg",
-            exact_step=0.005, unit="%", fmt="%.3f",
-            help_text=(
-                "Kapitalertragsteuersatz im freien ETF-Depot: Standard 26,375 % (25 % Abgeltungssteuer + 5,5 % Soli). "
-                "Mit 8 % Kirchensteuer: 27,819 %; mit 9 % Kirchensteuer: 27,995 %."
-            ),
-        )
-        tfs_etf_pct = _slider_mit_eingabe(
-            "Teilfreistellung für Aktien-ETF (%)", 0, 60, 30, 5, key="sb_tfs_etf",
-            exact_step=1, unit="%",
-            help_text=(
-                "Gesetzlicher steuerfreier Anteil von Kursgewinnen und Vorabpauschale bei Aktienfonds (§ 20 InvStG, ab 51 % Aktienquote regulär 30 %). "
-                "Senkt die effektive Abgeltungssteuer auf ETF-Gewinne von 26,375 % auf 18,46 %."
-            ),
-        )
-        tfs_s3_pct = _slider_mit_eingabe(
-            "Teilfreistellung für Schicht 3 (%)", 0, 50, 15, 5, key="sb_tfs_s3",
-            exact_step=1, unit="%",
-            help_text=(
-                "Gesetzliche Teilfreistellung auf Fondsgewinne innerhalb privater Rentenversicherungen (§ 20 Abs. 1 Nr. 6 Satz 9 EStG: regulär 15 %). "
-                "Zusammen mit der 12/62-Hälfteregel bleiben dadurch 57,5 % des Gewinns steuerfrei (42,5 % steuerpflichtig)."
-            ),
-        )
         pauschbetrag = _slider_mit_eingabe(
             "Jährlicher Sparer-Pauschbetrag (Euro)", 0, 6000, 1000, 100, key="sb_pauschbetrag",
             exact_step=50, unit="Euro",
@@ -9459,13 +9450,7 @@ def main() -> None:
                 "Schützt zuerst Tagesgeldzinsen und Vorabpauschale, danach Verkaufsgewinne."
             ),
         )
-        erstattung_mon = st.selectbox(
-            "Monat der Steuererstattung im Folgejahr", list(range(1, 13)), index=6,
-            key="sb_erstattung_mon",
-            help=(
-                "Kalendermonat im Folgejahr, in dem die Einkommensteuer-Erstattung aus dem Altersvorsorgedepot vom Finanzamt eingeht und automatisch reinvestiert wird (Standard: Juli = Monat 7)."
-            ),
-        )
+        st.caption("Abgeltungssteuer, Teilfreistellungen & Erstattungsmonat liegen unter Experten-Parameter.")
 
     # =========================================================================
     # GRUPPE 2: AUSZAHLUNGSOPTIONEN
@@ -9558,39 +9543,7 @@ def main() -> None:
                 "Im freien ETF-Depot unterliegen Zinsen nach Sparer-Pauschbetrag der Abgeltungssteuer; in Mänteln wachsen sie steuerfrei."
             ),
         )
-        st.markdown("---")
-        umsch_jahre_vor = _slider_mit_eingabe(
-            "Beginn der Umschichtung vor Rente (Jahre)", 0, 35, 5, 1, key="sb_umsch_jahre",
-            unit="J.",
-            help_text=(
-                "Wie viele Jahre vor Rentenbeginn der schrittweise Gleitpfad von der Einzahl- auf die Auszahl-Aktienquote startet. "
-                "0 Jahre = einmalige Umschichtung direkt am Stichtag Rentenbeginn."
-            ),
-        )
-        umsch_schritte = _slider_mit_eingabe(
-            "Anzahl der Umschichtungsschritte", 1, 120, 5, 1, key="sb_umsch_schritte",
-            unit="Schritte",
-            help_text=(
-                "In wie vielen gleichmäßigen Etappen die Aktienquote während der Umschichtungsphase abgesenkt wird "
-                "(z. B. 5 Schritte über 5 Jahre = jährlich; 60 Schritte = monatliches Ablaufmanagement)."
-            ),
-        )
-        cf_rebalancing_etf = st.checkbox(
-            "Cashflow-Rebalancing im freien ETF-Depot", value=True,
-            key="sb_cf_rebal",
-            help=(
-                "Lenkt laufende Sparraten und Steuererstattungen während der Umschichtung vorrangig ins Tagesgeld, statt alte ETF-Anteile steuerpflichtig (FIFO) zu verkaufen. "
-                "Reduziert vorgezogene Abgeltungssteuern deutlich."
-            ),
-        )
-        vers_ablaufmanagement = st.checkbox(
-            "Ablaufmanagement in Schicht-3-Policen nutzen", value=True,
-            key="sb_vers_ablauf",
-            help=(
-                "Wenn aktiv, nutzen Nettopolice und HARF22 denselben steuerfreien Gleitpfad vor Rentenbeginn. "
-                "Wenn deaktiviert, schichten Policen erst am Stichtag Rentenbeginn einmalig um."
-            ),
-        )
+        st.caption("Umschichtungs-Zeitplan, Cashflow-Rebalancing & Ablaufmanagement liegen unter Experten-Parameter.")
 
     # =========================================================================
     # GRUPPE 3: EXPERTEN-PARAMETER (OPTISCH DEZENT AUS-/EINBLENDBAR, STATE-PERSISTENT)
@@ -9599,6 +9552,14 @@ def main() -> None:
         "leibrente_dyn_pct": 1.50,
         "rentengarantie_j": 10,
         "altersanpassung_rf": True,
+        "abg_pct": 26.375,
+        "tfs_etf_pct": 30,
+        "tfs_s3_pct": 15,
+        "erstattung_mon": 7,
+        "umsch_jahre_vor": 5,
+        "umsch_schritte": 5,
+        "cf_rebalancing_etf": True,
+        "vers_ablaufmanagement": True,
         "ter_pct": 0.20,
         "av_geb_pct": 0.30,
         "av_rf": 25.0,
@@ -9647,9 +9608,9 @@ def main() -> None:
         "bereinige_spikes": True,
         "dividenden_pct": 2.00,
     }
-    if "expert_store_v23" not in st.session_state:
-        st.session_state["expert_store_v23"] = dict(expert_defaults)
-    exp = st.session_state["expert_store_v23"]
+    if "expert_store_v24" not in st.session_state:
+        st.session_state["expert_store_v24"] = dict(expert_defaults)
+    exp = st.session_state["expert_store_v24"]
 
     st.sidebar.markdown('<div class="sb-group-title sb-expert-grp">Experten-Parameter</div>', unsafe_allow_html=True)
     _toggle_fn = getattr(st.sidebar, "toggle", st.sidebar.checkbox)
@@ -9664,7 +9625,7 @@ def main() -> None:
         ),
     )
 
-    upload_file = st.session_state.get("expert_upload_file_v23", None)
+    upload_file = st.session_state.get("expert_upload_file_v24", None)
 
     if show_experts:
         with st.sidebar.expander("5. Leibrente: Dynamik, Garantiezeit & Aktuarik", expanded=False):
@@ -9697,9 +9658,57 @@ def main() -> None:
                     "deshalb steigt der Rentenfaktor realistisch über das Verhältnis der versicherungsmathematischen Leibrenten-Barwertfaktoren."
                 ),
             )
-            exp["leibrente_dyn_pct"] = float(leibrente_dyn_pct)
-            exp["rentengarantie_j"] = int(rentengarantie_j)
-            exp["altersanpassung_rf"] = bool(altersanpassung_rf)
+            st.markdown("---")
+            st.caption("Steuer-Feinheiten & Umschichtungs-Mechanik (Experten)")
+            abg_pct = _slider_mit_eingabe(
+                "Abgeltungssteuer inkl. Soli (%)", 15.0, 40.0, float(exp["abg_pct"]), 0.125, key="sb_abg",
+                exact_step=0.005, unit="%", fmt="%.3f",
+                help_text="Kapitalertragsteuersatz im freien ETF-Depot: Standard 26,375 % (25 % Abgeltungssteuer + 5,5 % Soli).",
+            )
+            tfs_etf_pct = _slider_mit_eingabe(
+                "Teilfreistellung für Aktien-ETF (%)", 0, 60, int(exp["tfs_etf_pct"]), 5, key="sb_tfs_etf",
+                exact_step=1, unit="%",
+                help_text="Gesetzlicher steuerfreier Anteil von Kursgewinnen und Vorabpauschale bei Aktienfonds (§ 20 InvStG, regulär 30 %).",
+            )
+            tfs_s3_pct = _slider_mit_eingabe(
+                "Teilfreistellung für Schicht 3 (%)", 0, 50, int(exp["tfs_s3_pct"]), 5, key="sb_tfs_s3",
+                exact_step=1, unit="%",
+                help_text="Gesetzliche Teilfreistellung auf Fondsgewinne innerhalb privater Rentenversicherungen (regulär 15 %).",
+            )
+            erstattung_mon = st.selectbox(
+                "Monat der Steuererstattung im Folgejahr", list(range(1, 13)),
+                index=max(0, min(11, int(exp["erstattung_mon"]) - 1)),
+                key="sb_erstattung_mon",
+                help="Kalendermonat im Folgejahr, in dem die Einkommensteuer-Erstattung aus dem Altersvorsorgedepot eingeht (Standard: Juli = 7).",
+            )
+            umsch_jahre_vor = _slider_mit_eingabe(
+                "Beginn der Umschichtung vor Rente (Jahre)", 0, 35, int(exp["umsch_jahre_vor"]), 1, key="sb_umsch_jahre",
+                unit="J.",
+                help_text="Wie viele Jahre vor Rentenbeginn der schrittweise Gleitpfad startet (0 = einmalig zu Rentenbeginn).",
+            )
+            umsch_schritte = _slider_mit_eingabe(
+                "Anzahl der Umschichtungsschritte", 1, 120, int(exp["umsch_schritte"]), 1, key="sb_umsch_schritte",
+                unit="Schritte",
+                help_text="In wie vielen gleichmäßigen Etappen die Aktienquote während der Umschichtungsphase abgesenkt wird.",
+            )
+            cf_rebalancing_etf = st.checkbox(
+                "Cashflow-Rebalancing im freien ETF-Depot", value=bool(exp["cf_rebalancing_etf"]),
+                key="sb_cf_rebal",
+                help="Lenkt laufende Sparraten und Steuererstattungen während der Umschichtung vorrangig ins Tagesgeld statt FIFO-Verkäufe auszulösen.",
+            )
+            vers_ablaufmanagement = st.checkbox(
+                "Ablaufmanagement in Schicht-3-Policen nutzen", value=bool(exp["vers_ablaufmanagement"]),
+                key="sb_vers_ablauf",
+                help="Wenn aktiv, nutzen Nettopolice und HARF22 denselben steuerfreien Gleitpfad vor Rentenbeginn.",
+            )
+            exp.update({
+                "leibrente_dyn_pct": float(leibrente_dyn_pct), "rentengarantie_j": int(rentengarantie_j),
+                "altersanpassung_rf": bool(altersanpassung_rf),
+                "abg_pct": float(abg_pct), "tfs_etf_pct": int(tfs_etf_pct), "tfs_s3_pct": int(tfs_s3_pct),
+                "erstattung_mon": int(erstattung_mon), "umsch_jahre_vor": int(umsch_jahre_vor),
+                "umsch_schritte": int(umsch_schritte), "cf_rebalancing_etf": bool(cf_rebalancing_etf),
+                "vers_ablaufmanagement": bool(vers_ablaufmanagement),
+            })
 
         with st.sidebar.expander("6. Produktkosten & Rentenfaktoren", expanded=False):
             st.markdown("**Allgemeine ETF- und Depotkosten**")
@@ -10075,7 +10084,7 @@ def main() -> None:
             )
             if new_up is not None:
                 upload_file = new_up
-                st.session_state["expert_upload_file_v23"] = new_up
+                st.session_state["expert_upload_file_v24"] = new_up
             excel_pfad = st.text_input(
                 "Dateipfad im Projektordner", value=str(exp["excel_pfad"]),
                 key="sb_excel_pfad",
@@ -10162,6 +10171,14 @@ def main() -> None:
         skalierung = float(exp["skalierung"])
         bereinige_spikes = bool(exp["bereinige_spikes"])
         dividenden_pct = float(exp["dividenden_pct"])
+        abg_pct = float(exp["abg_pct"])
+        tfs_etf_pct = int(exp["tfs_etf_pct"])
+        tfs_s3_pct = int(exp["tfs_s3_pct"])
+        erstattung_mon = int(exp["erstattung_mon"])
+        umsch_jahre_vor = int(exp["umsch_jahre_vor"])
+        umsch_schritte = int(exp["umsch_schritte"])
+        cf_rebalancing_etf = bool(exp["cf_rebalancing_etf"])
+        vers_ablaufmanagement = bool(exp["vers_ablaufmanagement"])
 
         n_exp_changed = sum(
             1 for k_e, v_def in expert_defaults.items()
@@ -10264,15 +10281,15 @@ def main() -> None:
         "upload_sig": (upload_file.name, int(upload_file.size)) if upload_file is not None else None,
     }
 
-    if "applied_cfg_v23" not in st.session_state:
-        st.session_state["applied_cfg_v23"] = draft_cfg.copy()
+    if "applied_cfg_v24" not in st.session_state:
+        st.session_state["applied_cfg_v24"] = draft_cfg.copy()
 
     ist_manuell = update_mode.startswith("Manuell")
     if not ist_manuell:
-        st.session_state["applied_cfg_v23"] = draft_cfg.copy()
+        st.session_state["applied_cfg_v24"] = draft_cfg.copy()
         hat_offene_aenderungen = False
     else:
-        hat_offene_aenderungen = (draft_cfg != st.session_state["applied_cfg_v23"])
+        hat_offene_aenderungen = (draft_cfg != st.session_state["applied_cfg_v24"])
         with sb_apply_slot.container():
             if st.button(
                 "Änderungen übernehmen & neu berechnen",
@@ -10281,7 +10298,7 @@ def main() -> None:
                 use_container_width=True,
                 disabled=not hat_offene_aenderungen,
             ):
-                st.session_state["applied_cfg_v23"] = draft_cfg.copy()
+                st.session_state["applied_cfg_v24"] = draft_cfg.copy()
                 st.rerun()
             if hat_offene_aenderungen:
                 st.caption("Offene Parameter-Änderungen – klicke oben zum Aktualisieren.")
@@ -10294,10 +10311,10 @@ def main() -> None:
                 key="sb_apply_bottom",
                 use_container_width=True,
             ):
-                st.session_state["applied_cfg_v23"] = draft_cfg.copy()
+                st.session_state["applied_cfg_v24"] = draft_cfg.copy()
                 st.rerun()
 
-    cfg = st.session_state["applied_cfg_v23"]
+    cfg = st.session_state["applied_cfg_v24"]
 
     # Aktive (uebernommene) Simulationsvariablen aus cfg entpacken
     det_rendite_pct = cfg["det_rendite_pct"]
@@ -10568,7 +10585,7 @@ def main() -> None:
             unsafe_allow_html=True,
         )
         if cm_2.button("Änderungen übernehmen", type="primary", key="main_apply_btn", use_container_width=True):
-            st.session_state["applied_cfg_v23"] = draft_cfg.copy()
+            st.session_state["applied_cfg_v24"] = draft_cfg.copy()
             st.rerun()
 
     c_head1, c_head2 = st.columns([2.4, 1.2])
@@ -11666,13 +11683,22 @@ def main() -> None:
             hat_umschichtung=hat_umsch,
         )
 
+        px_boot_val = float(boot_data["pleite_kurve"].iloc[-1]["Freies ETF-Depot"]) if "Freies ETF-Depot" in boot_data["pleite_kurve"].columns else 10.0
+        px_cagr_nom = diag.get("cagr_nom_px", diag["cagr_nom_med"])
+        px_cagr_real = diag.get("cagr_real_px", diag["cagr_real_med"])
         with st.expander("Markt-Diagnostik der simulierten Bootstrap-Pfade (Rendite, Crashs, Rentenstart-Risiko)", expanded=False):
             _render_kpi_grid([
                 (
-                    "Simulierte Aktienrendite (Median)",
-                    f"{_fmt_num(diag['cagr_nom_med'], 2)} % p.a.",
-                    f"Nominal (real: {_fmt_num(diag['cagr_real_med'], 2)} % p.a. | P10–P90 real: {_fmt_num(diag['cagr_real_p10'], 1)} % bis {_fmt_num(diag['cagr_real_p90'], 1)} %)",
+                    "Simulierte Aktienrendite (Median P50)",
+                    f"{_fmt_num(diag['cagr_real_med'], 2)} % real",
+                    f"Nominal: {_fmt_num(diag['cagr_nom_med'], 2)} % p.a. | P10–P90 real: {_fmt_num(diag['cagr_real_p10'], 1)} % bis {_fmt_num(diag['cagr_real_p90'], 1)} %",
                     True,
+                ),
+                (
+                    f"Rendite Pleitepfad (P{px_boot_val:.0f} ETF-Ref.)",
+                    f"{_fmt_num(px_cagr_real, 2)} % real",
+                    f"Nominal: {_fmt_num(px_cagr_nom, 2)} % p.a. (Perzentil der End-Pleitequote)",
+                    False,
                 ),
                 (
                     "Volatilität & max. Crash (Median)",
@@ -11841,19 +11867,48 @@ def main() -> None:
             unsafe_allow_html=True,
         )
 
-        # Zeile 1: Sparrate & Wunschrente
-        cl_t1, cl_t2 = st.columns(2)
-        ct1_s, ct1_n, ct2_s, ct2_n = st.columns([2.15, 0.85, 2.15, 0.85])
-        calc_aktuelle_sparrate = _slider_mit_eingabe(
-            "Aktuelle monatliche Sparrate heute (real, Euro)", 25, 15000, int(round(start_budget_real)), 25,
-            key="calc_spar", exact_step=1, unit="Euro", cols=(ct1_s, ct1_n), label_container=cl_t1,
-            help_text="Monatliche Start-Sparrate in heutiger Kaufkraft. Grundlage für die Berechnung der sicher erreichbaren Monatsrente.",
+        calc_ziel_var = st.radio(
+            "Zielgröße im Sparraten- und Rentenrechner",
+            ["rente", "sparrate"],
+            horizontal=True,
+            format_func=lambda k: (
+                "Rente auflösen (Sparrate fest → sichere Monatsrente)"
+                if k == "rente"
+                else "Sparrate auflösen (Rente fest → benötigte Start-Sparrate)"
+            ),
+            key="calc_ziel_var_v24",
+            help="Wie im Gleichungs-Schnellrechner wählst du, welche Größe aufgelöst wird; die jeweils andere Größe wird als feste Vorgabe herangezogen.",
         )
-        calc_wunsch_rente = _slider_mit_eingabe(
-            "Gewünschte monatliche Netto-Rente heute (real, Euro)", 100, 25000, int(round(ziel_entnahme_real)), 100,
-            key="calc_rente", exact_step=10, unit="Euro", cols=(ct2_s, ct2_n), label_container=cl_t2,
-            help_text="Gewünschte monatliche Netto-Rente in heutiger Kaufkraft. Grundlage für die Berechnung der erforderlichen Start-Sparrate.",
-        )
+        c_sr_l, c_sr_r = st.columns(2)
+        if calc_ziel_var == "rente":
+            c_sr_l.markdown(
+                '<div class="sr-target-wrap"><div class="sr-target-lbl">Monatliche Netto-Rente</div>'
+                '<div class="sr-target-pill"><span>Wird aufgelöst</span><span class="sr-target-tag">ZIEL</span></div></div>',
+                unsafe_allow_html=True,
+            )
+            calc_wunsch_rente = float(ziel_entnahme_real)
+        else:
+            ct2_s, ct2_n = c_sr_l.columns([2.15, 0.85])
+            calc_wunsch_rente = float(_slider_mit_eingabe(
+                "Gewünschte monatliche Netto-Rente heute (real, Euro)", 100, 25000, int(round(ziel_entnahme_real)), 100,
+                key="calc_rente", exact_step=10, unit="Euro", cols=(ct2_s, ct2_n), label_container=c_sr_l,
+                help_text="Gewünschte monatliche Netto-Rente in heutiger Kaufkraft. Grundlage für die Berechnung der erforderlichen Start-Sparrate.",
+            ))
+
+        if calc_ziel_var == "sparrate":
+            c_sr_r.markdown(
+                '<div class="sr-target-wrap"><div class="sr-target-lbl">Start-Sparrate</div>'
+                '<div class="sr-target-pill"><span>Wird aufgelöst</span><span class="sr-target-tag">ZIEL</span></div></div>',
+                unsafe_allow_html=True,
+            )
+            calc_aktuelle_sparrate = float(start_budget_real)
+        else:
+            ct1_s, ct1_n = c_sr_r.columns([2.15, 0.85])
+            calc_aktuelle_sparrate = float(_slider_mit_eingabe(
+                "Aktuelle monatliche Sparrate heute (real, Euro)", 25, 15000, int(round(start_budget_real)), 25,
+                key="calc_spar", exact_step=1, unit="Euro", cols=(ct1_s, ct1_n), label_container=c_sr_r,
+                help_text="Monatliche Start-Sparrate in heutiger Kaufkraft. Grundlage für die Berechnung der sicher erreichbaren Monatsrente.",
+            ))
 
         # Zeile 2: Startalter & Endalter (Renteneintrittsalter aus Seitenleiste)
         cl_a1, cl_a2 = st.columns(2)
@@ -11964,6 +12019,22 @@ def main() -> None:
                     False,
                 ),
             ])
+            md_calc = res_m.get("markt_diagnostik")
+            if md_calc is not None:
+                _render_kpi_grid([
+                    (
+                        "Effektive Rendite (Median P50)",
+                        f"{_fmt_num(md_calc['cagr_real_med'], 2)} % real",
+                        f"Nominal: {_fmt_num(md_calc['cagr_nom_med'], 2)} % p.a. (Bootstrap-Pfadset)",
+                        False,
+                    ),
+                    (
+                        f"Rendite Pleitegrenzen-Pfad (P{pleite_p_m})",
+                        f"{_fmt_num(md_calc['cagr_real_px'], 2)} % real",
+                        f"Nominal: {_fmt_num(md_calc['cagr_nom_px'], 2)} % p.a. (entspricht {pleite_p_m} % Pleitegrenze)",
+                        False,
+                    ),
+                ])
 
             st.plotly_chart(
                 plot_sparraten_renten_vergleich_plotly(res_m, "Block-Bootstrap", is_real),
