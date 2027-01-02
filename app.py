@@ -20,7 +20,7 @@ import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_EXCEL = BASE_DIR / "msci_world_timeseries.xlsx"
-CACHE_VERSION = "v22_gleichungs_schnellrechner_1_und_2_ziele"
+CACHE_VERSION = "v23_ux_sidebar_layout_und_chart_polish"
 
 # Gesetzliche Ertragsanteilstabelle (§ 22 Nr. 1 Satz 3 Buchst. a Doppelbuchst. bb EStG)
 ERTRAGSANTEIL_TABELLE: Dict[int, float] = {
@@ -341,9 +341,13 @@ CUSTOM_CSS = """
         font-variant-numeric: tabular-nums !important;
     }
 
-    /* Hauptbereich: kompakte Zahleneingabe neben Schiebereglern (z. B. Reiter 4) */
+    /* Hauptbereich: Boxen & Eingaben einheitlich OBEN ausrichten; nur Slider+Eingabe zentrieren */
     [data-testid="stMainBlockContainer"] [data-testid="stHorizontalBlock"] {
-        align-items: center;
+        align-items: flex-start !important;
+    }
+
+    [data-testid="stMainBlockContainer"] [data-testid="stHorizontalBlock"]:has([data-testid="stSlider"]) {
+        align-items: center !important;
     }
 
     [data-testid="stNumberInput"] input {
@@ -393,6 +397,7 @@ CUSTOM_CSS = """
         grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
         gap: 0.85rem;
         margin: 0.85rem 0 1.2rem 0;
+        align-items: stretch;
     }
 
     .kpi-card {
@@ -753,41 +758,91 @@ CUSTOM_CSS = """
         color: #E2E8F0;
     }
 
-    .sr-target-box {
+    /* Einheitliche Oberkanten-Ausrichtung in der 5-Spalten-Schnellrechner-Leiste */
+    .sr-target-wrap {
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+    }
+
+    .sr-target-lbl {
+        font-size: 0.875rem;
+        font-weight: 500;
+        color: #5EEAD4;
+        line-height: 1.4;
+        margin-bottom: 0.34rem;
+        min-height: 1.35rem;
+    }
+
+    .sr-target-wrap.sr-t2 .sr-target-lbl {
+        color: #7DD3FC;
+    }
+
+    .sr-target-pill {
         background-color: #0D2629;
         border: 1px dashed #14B8A6;
         border-radius: 8px;
-        padding: 0.55rem 0.72rem;
-        margin-top: 0.15rem;
-        min-height: 76px;
+        min-height: 40px;
+        padding: 0.38rem 0.68rem;
         display: flex;
-        flex-direction: column;
-        justify-content: center;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.35rem;
+        font-size: 0.84rem;
+        font-weight: 650;
+        color: #F8FAFC;
+        box-sizing: border-box;
     }
 
-    .sr-target-box.sr-t2 {
+    .sr-target-wrap.sr-t2 .sr-target-pill {
         background-color: #102038;
         border-color: #38BDF8;
     }
 
-    .sr-target-k {
-        font-size: 0.74rem;
+    .sr-target-tag {
+        font-size: 0.72rem;
         font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
         color: #5EEAD4;
-        margin-bottom: 0.15rem;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+        white-space: nowrap;
     }
 
-    .sr-target-box.sr-t2 .sr-target-k {
+    .sr-target-wrap.sr-t2 .sr-target-tag {
         color: #7DD3FC;
     }
 
-    .sr-target-v {
-        font-size: 0.88rem;
-        font-weight: 650;
-        color: #F8FAFC;
-        line-height: 1.3;
+    /* Seitenleisten-Gruppenueberschriften & dezenter Expertenbereich */
+    .sb-group-title {
+        font-size: 0.78rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: #5EEAD4;
+        margin: 0.85rem 0 0.35rem 0;
+        padding-bottom: 0.22rem;
+        border-bottom: 1px solid #263449;
+    }
+
+    .sb-group-title.sb-expert-grp {
+        color: #94A3B8;
+        border-bottom-style: dashed;
+        margin-top: 0.95rem;
+    }
+
+    .sb-expert-hint {
+        font-size: 0.77rem;
+        color: #94A3B8;
+        line-height: 1.4;
+        background-color: #0D1424;
+        border: 1px dashed #263449;
+        border-radius: 7px;
+        padding: 0.45rem 0.65rem;
+        margin-top: 0.25rem;
+    }
+
+    .sb-expert-hint b {
+        color: #CBD5E1;
     }
 </style>
 """
@@ -5742,7 +5797,7 @@ def _base_plotly_layout(
             },
             "x": 0.0,
             "xanchor": "left",
-            "y": 0.965,
+            "y": 0.972,
             "yanchor": "top",
         },
         "font": {
@@ -5759,7 +5814,7 @@ def _base_plotly_layout(
             "bordercolor": "#475569",
             "font": {"size": 12, "color": "#F8FAFC"},
         },
-        "margin": {"l": 95, "r": 30, "t": 88, "b": bottom_margin},
+        "margin": {"l": 95, "r": 30, "t": 108, "b": bottom_margin},
         "xaxis": {
             "title": {
                 "text": x_title,
@@ -5819,11 +5874,11 @@ def plot_deterministischer_verlauf_plotly(
     fig.add_vrect(x0=renten_alt_x, x1=float(alter_x[-1]), fillcolor="rgba(245, 158, 11, 0.09)", layer="below", line_width=0)
     fig.add_vline(x=renten_alt_x, line_dash="dash", line_color="#94A3B8", line_width=1.3)
 
-    fig.add_annotation(x=0.015, y=0.96, xref="paper", yref="paper", text="<b>Einzahlphase</b>",
-                       showarrow=False, xanchor="left", yanchor="top",
+    fig.add_annotation(x=0.0, y=1.02, xref="paper", yref="paper", text="<b>Einzahlphase</b>",
+                       showarrow=False, xanchor="left", yanchor="bottom",
                        font=dict(size=11, color="#93C5FD"), bgcolor="rgba(15, 23, 42, 0.88)", bordercolor="#1D4ED8", borderpad=4)
-    fig.add_annotation(x=0.985, y=0.96, xref="paper", yref="paper", text="<b>Auszahlphase</b>",
-                       showarrow=False, xanchor="right", yanchor="top",
+    fig.add_annotation(x=1.0, y=1.02, xref="paper", yref="paper", text="<b>Auszahlphase</b>",
+                       showarrow=False, xanchor="right", yanchor="bottom",
                        font=dict(size=11, color="#FCD34D"), bgcolor="rgba(15, 23, 42, 0.88)", bordercolor="#B45309", borderpad=4)
 
     for s in order:
@@ -6181,18 +6236,18 @@ def plot_fan_chart_plotly(
     fig.add_vrect(x0=split_x, x1=float(x_grid[-1]), fillcolor="rgba(245, 158, 11, 0.08)", layer="below", line_width=0)
     fig.add_vline(x=split_x, line_dash="dash", line_color="#94A3B8", line_width=1.4)
 
-    fig.add_annotation(x=0.015, y=0.96, xref="paper", yref="paper", text="<b>Einzahlphase</b>",
-                       showarrow=False, xanchor="left", yanchor="top",
+    fig.add_annotation(x=0.0, y=1.02, xref="paper", yref="paper", text="<b>Einzahlphase</b>",
+                       showarrow=False, xanchor="left", yanchor="bottom",
                        font=dict(size=11, color="#93C5FD"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#1D4ED8", borderpad=4)
     if u_start < split_x:
         mid_u = (u_start + split_x) / 2.0
         x_frac = (mid_u - float(x_grid[0])) / max(1.0, float(x_grid[-1] - x_grid[0]))
         if 0.18 < x_frac < 0.82:
-            fig.add_annotation(x=x_frac, y=0.96, xref="paper", yref="paper", text="<b>Umschichtung</b>",
-                               showarrow=False, xanchor="center", yanchor="top",
+            fig.add_annotation(x=x_frac, y=1.02, xref="paper", yref="paper", text="<b>Umschichtung</b>",
+                               showarrow=False, xanchor="center", yanchor="bottom",
                                font=dict(size=10.5, color="#DDD6FE"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#7C3AED", borderpad=4)
-    fig.add_annotation(x=0.985, y=0.96, xref="paper", yref="paper", text="<b>Auszahlphase</b>",
-                       showarrow=False, xanchor="right", yanchor="top",
+    fig.add_annotation(x=1.0, y=1.02, xref="paper", yref="paper", text="<b>Auszahlphase</b>",
+                       showarrow=False, xanchor="right", yanchor="bottom",
                        font=dict(size=11, color="#FCD34D"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#B45309", borderpad=4)
 
     step = max(1, n_pfade // max_spaghetti)
@@ -6279,11 +6334,11 @@ def plot_einzelprodukt_verlauf_plotly(
     fig.add_vrect(x0=renten_alt_x, x1=float(alter_x[-1]), fillcolor="rgba(245, 158, 11, 0.08)", layer="below", line_width=0)
     fig.add_vline(x=renten_alt_x, line_dash="dash", line_color="#94A3B8", line_width=1.3)
 
-    fig.add_annotation(x=0.015, y=0.96, xref="paper", yref="paper", text="<b>Einzahlphase</b>",
-                       showarrow=False, xanchor="left", yanchor="top",
+    fig.add_annotation(x=0.0, y=1.02, xref="paper", yref="paper", text="<b>Einzahlphase</b>",
+                       showarrow=False, xanchor="left", yanchor="bottom",
                        font=dict(size=11, color="#93C5FD"), bgcolor="rgba(15, 23, 42, 0.88)", bordercolor="#1D4ED8", borderpad=4)
-    fig.add_annotation(x=0.985, y=0.96, xref="paper", yref="paper", text="<b>Auszahlphase</b>",
-                       showarrow=False, xanchor="right", yanchor="top",
+    fig.add_annotation(x=1.0, y=1.02, xref="paper", yref="paper", text="<b>Auszahlphase</b>",
+                       showarrow=False, xanchor="right", yanchor="bottom",
                        font=dict(size=11, color="#FCD34D"), bgcolor="rgba(15, 23, 42, 0.88)", bordercolor="#B45309", borderpad=4)
 
     fig.add_trace(go.Scatter(x=alter_x, y=res_produkt[key_b], mode="lines",
@@ -6675,8 +6730,8 @@ def plot_rechner_kapitalstock_verlauf_plotly(
     fig.add_vline(x=split_x, line_dash="dash", line_color="#94A3B8", line_width=1.4)
 
     fig.add_annotation(
-        x=0.015, y=0.96, xref="paper", yref="paper", text="<b>Einzahlphase</b>",
-        showarrow=False, xanchor="left", yanchor="top",
+        x=0.0, y=1.02, xref="paper", yref="paper", text="<b>Einzahlphase</b>",
+        showarrow=False, xanchor="left", yanchor="bottom",
         font=dict(size=11, color="#93C5FD"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#1D4ED8", borderpad=4,
     )
     if u_start < split_x:
@@ -6684,13 +6739,13 @@ def plot_rechner_kapitalstock_verlauf_plotly(
         x_frac = (mid_u - float(x_grid[0])) / max(1.0, float(x_grid[-1] - x_grid[0]))
         if 0.16 < x_frac < 0.84:
             fig.add_annotation(
-                x=x_frac, y=0.96, xref="paper", yref="paper", text="<b>Umschichtung</b>",
-                showarrow=False, xanchor="center", yanchor="top",
+                x=x_frac, y=1.02, xref="paper", yref="paper", text="<b>Umschichtung</b>",
+                showarrow=False, xanchor="center", yanchor="bottom",
                 font=dict(size=10.5, color="#DDD6FE"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#7C3AED", borderpad=4,
             )
     fig.add_annotation(
-        x=0.985, y=0.96, xref="paper", yref="paper", text="<b>Auszahlphase</b>",
-        showarrow=False, xanchor="right", yanchor="top",
+        x=1.0, y=1.02, xref="paper", yref="paper", text="<b>Auszahlphase</b>",
+        showarrow=False, xanchor="right", yanchor="bottom",
         font=dict(size=11, color="#FCD34D"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#B45309", borderpad=4,
     )
 
@@ -7146,13 +7201,13 @@ def plot_leibrente_kapitalstock_vergleich_plotly(
         )
 
     fig.add_annotation(
-        x=0.015, y=0.96, xref="paper", yref="paper", text="<b>Einzahlphase</b>",
-        showarrow=False, xanchor="left", yanchor="top",
+        x=0.0, y=1.02, xref="paper", yref="paper", text="<b>Einzahlphase</b>",
+        showarrow=False, xanchor="left", yanchor="bottom",
         font=dict(size=11, color="#93C5FD"), bgcolor="rgba(15, 23, 42, 0.88)", bordercolor="#1D4ED8", borderpad=4,
     )
     fig.add_annotation(
-        x=0.985, y=0.96, xref="paper", yref="paper", text="<b>Auszahlphase (bis Alter 105)</b>",
-        showarrow=False, xanchor="right", yanchor="top",
+        x=1.0, y=1.02, xref="paper", yref="paper", text="<b>Auszahlphase (bis Alter 105)</b>",
+        showarrow=False, xanchor="right", yanchor="bottom",
         font=dict(size=11, color="#FCD34D"), bgcolor="rgba(15, 23, 42, 0.88)", bordercolor="#B45309", borderpad=4,
     )
 
@@ -7219,8 +7274,8 @@ def plot_stochastik_kapitalstock_vergleich_plotly(
     fig.add_vline(x=split_x, line_dash="dash", line_color="#94A3B8", line_width=1.4)
 
     fig.add_annotation(
-        x=0.015, y=0.96, xref="paper", yref="paper", text="<b>Einzahlphase</b>",
-        showarrow=False, xanchor="left", yanchor="top",
+        x=0.0, y=1.02, xref="paper", yref="paper", text="<b>Einzahlphase</b>",
+        showarrow=False, xanchor="left", yanchor="bottom",
         font=dict(size=11, color="#93C5FD"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#1D4ED8", borderpad=4,
     )
     if u_start < split_x:
@@ -7228,13 +7283,13 @@ def plot_stochastik_kapitalstock_vergleich_plotly(
         x_frac = (mid_u - float(x_grid[0])) / max(1.0, float(x_grid[-1] - x_grid[0]))
         if 0.18 < x_frac < 0.82:
             fig.add_annotation(
-                x=x_frac, y=0.96, xref="paper", yref="paper", text="<b>Umschichtung</b>",
-                showarrow=False, xanchor="center", yanchor="top",
+                x=x_frac, y=1.02, xref="paper", yref="paper", text="<b>Umschichtung</b>",
+                showarrow=False, xanchor="center", yanchor="bottom",
                 font=dict(size=10.5, color="#DDD6FE"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#7C3AED", borderpad=4,
             )
     fig.add_annotation(
-        x=0.985, y=0.96, xref="paper", yref="paper", text="<b>Auszahlphase</b>",
-        showarrow=False, xanchor="right", yanchor="top",
+        x=1.0, y=1.02, xref="paper", yref="paper", text="<b>Auszahlphase</b>",
+        showarrow=False, xanchor="right", yanchor="bottom",
         font=dict(size=11, color="#FCD34D"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#B45309", borderpad=4,
     )
 
@@ -7564,24 +7619,25 @@ def plot_monatliche_sparrate_und_rente_scatter_plotly(
             annotation_font=dict(size=10.5, color="#93C5FD"),
         )
 
+    # Phasen-Badges oberhalb der Plotflaeche (y=1.02) -> verdecken niemals Datenpunkte oder Rentenlinien
     fig.add_annotation(
-        x=0.015, y=0.97, xref="paper", yref="paper", text="<b>Einzahlphase (monatliche Sparrate)</b>",
-        showarrow=False, xanchor="left", yanchor="top",
-        font=dict(size=11, color="#93C5FD"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#1D4ED8", borderpad=4,
+        x=0.0, y=1.02, xref="paper", yref="paper", text="<b>Einzahlphase (monatliche Sparrate)</b>",
+        showarrow=False, xanchor="left", yanchor="bottom",
+        font=dict(size=10.5, color="#93C5FD"), bgcolor="rgba(15, 23, 42, 0.92)", bordercolor="#1D4ED8", borderpad=3,
     )
     if u_start < split_x:
         mid_u = (u_start + split_x) / 2.0
         x_frac = (mid_u - float(x_ages[0])) / max(1.0, float(x_ages[-1] - x_ages[0]))
-        if 0.22 < x_frac < 0.78:
+        if 0.24 < x_frac < 0.72:
             fig.add_annotation(
-                x=x_frac, y=0.97, xref="paper", yref="paper", text="<b>Umschichtung</b>",
-                showarrow=False, xanchor="center", yanchor="top",
-                font=dict(size=10.5, color="#DDD6FE"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#7C3AED", borderpad=4,
+                x=x_frac, y=1.02, xref="paper", yref="paper", text="<b>Umschichtung</b>",
+                showarrow=False, xanchor="center", yanchor="bottom",
+                font=dict(size=10.0, color="#DDD6FE"), bgcolor="rgba(15, 23, 42, 0.92)", bordercolor="#7C3AED", borderpad=3,
             )
     fig.add_annotation(
-        x=0.985, y=0.97, xref="paper", yref="paper", text="<b>Auszahlphase (monatliche Netto-Rente je Produkt)</b>",
-        showarrow=False, xanchor="right", yanchor="top",
-        font=dict(size=11, color="#FCD34D"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#B45309", borderpad=4,
+        x=1.0, y=1.02, xref="paper", yref="paper", text="<b>Auszahlphase (monatliche Netto-Rente je Produkt)</b>",
+        showarrow=False, xanchor="right", yanchor="bottom",
+        font=dict(size=10.5, color="#FCD34D"), bgcolor="rgba(15, 23, 42, 0.92)", bordercolor="#B45309", borderpad=3,
     )
 
     # --- EINZAHLPHASE: Eigene Sparrate (identisch fuer alle 5 Produkte) + optional AV/Hybrid-Zufluss ---
@@ -7646,15 +7702,25 @@ def plot_monatliche_sparrate_und_rente_scatter_plotly(
                 hovertemplate=f"{lbl_s}: " + "%{y:,.0f} Euro/Monat",
             ))
 
+    y_max_all = 0.0
+    for tr in fig.data:
+        if tr.y is not None and len(tr.y) > 0:
+            try:
+                y_max_all = max(y_max_all, float(np.nanmax(np.asarray(tr.y, dtype=float))))
+            except Exception:
+                pass
+
     layout = _base_plotly_layout(
         title_main=kontext_titel,
         title_sub=f"{kontext_sub} | Darstellung: {unit_lbl}",
         x_title="Lebensalter (Jahre)",
         y_title=f"Euro pro Monat ({unit_lbl})",
-        height=575, bottom_margin=210, legend_y=-0.24,
+        height=595, bottom_margin=210, legend_y=-0.24,
     )
+    layout["margin"]["t"] = 116
+    layout["title"]["y"] = 0.975
     layout["yaxis"]["ticksuffix"] = " Euro"
-    layout["yaxis"]["rangemode"] = "tozero"
+    layout["yaxis"]["range"] = [0.0, max(500.0, y_max_all * 1.15)]
     layout["xaxis"]["dtick"] = 5
     fig.update_layout(**layout)
     return fig
@@ -7789,14 +7855,14 @@ def plot_einzelprodukt_cashflow_verlauf_plotly(
     fig.add_vline(x=split_x, line_dash="dash", line_color="#94A3B8", line_width=1.4)
 
     fig.add_annotation(
-        x=0.015, y=0.96, xref="paper", yref="paper", text="<b>Einzahlphase (Rein)</b>",
-        showarrow=False, xanchor="left", yanchor="top",
-        font=dict(size=11, color="#93C5FD"), bgcolor="rgba(15, 23, 42, 0.88)", bordercolor="#1D4ED8", borderpad=4,
+        x=0.0, y=1.02, xref="paper", yref="paper", text="<b>Einzahlphase (Rein)</b>",
+        showarrow=False, xanchor="left", yanchor="bottom",
+        font=dict(size=10.5, color="#93C5FD"), bgcolor="rgba(15, 23, 42, 0.92)", bordercolor="#1D4ED8", borderpad=3,
     )
     fig.add_annotation(
-        x=0.985, y=0.96, xref="paper", yref="paper", text="<b>Auszahlphase (Raus)</b>",
-        showarrow=False, xanchor="right", yanchor="top",
-        font=dict(size=11, color="#FCD34D"), bgcolor="rgba(15, 23, 42, 0.88)", bordercolor="#B45309", borderpad=4,
+        x=1.0, y=1.02, xref="paper", yref="paper", text="<b>Auszahlphase (Raus)</b>",
+        showarrow=False, xanchor="right", yanchor="bottom",
+        font=dict(size=10.5, color="#FCD34D"), bgcolor="rgba(15, 23, 42, 0.92)", bordercolor="#B45309", borderpad=3,
     )
 
     fig.add_trace(go.Bar(
@@ -7844,17 +7910,21 @@ def plot_einzelprodukt_cashflow_verlauf_plotly(
                 hovertemplate="Stress-Rente (P10): %{y:,.0f} Euro/M.",
             ))
 
+    m_ein_tot = m_eig + m_gzul + m_kzul + m_ers
+    y_max_ep = max(float(np.max(m_ein_tot)) if len(m_ein_tot) else 0.0, float(np.max(m_aus)) if len(m_aus) else 0.0)
     layout = _base_plotly_layout(
         title_main=f"{kontext_titel}: {fokus_produkt}",
         title_sub=f"{kontext_sub} | Darstellung: {unit_lbl}",
         x_title=x_title,
         y_title=f"Monatliche Zahlung ({unit_lbl}, €/M.)",
-        height=510, bottom_margin=165, legend_y=-0.27,
+        height=530, bottom_margin=165, legend_y=-0.27,
     )
+    layout["margin"]["t"] = 114
+    layout["title"]["y"] = 0.975
     layout["barmode"] = "stack"
     layout["bargap"] = 0.14
     layout["yaxis"]["ticksuffix"] = " Euro"
-    layout["yaxis"]["rangemode"] = "tozero"
+    layout["yaxis"]["range"] = [0.0, max(500.0, y_max_ep * 1.14)]
     layout["xaxis"]["dtick"] = 5
     fig.update_layout(**layout)
     return fig
@@ -8251,6 +8321,7 @@ def _render_dossier_verrentungs_abschnitt(
     vq_pct = int(round(float(np.clip(auszahlung.verrentungsquote, 0.0, 1.0)) * 100.0))
 
     st.markdown("### 5. Verrentung & ewige Rente: Was passiert am Tag der Verrentung mit deinem Geld?")
+    st.caption("Basis-Wahl (Entnahmeplan / Leibrente / Kombi & Quote) unter Punkt 3 · Dynamik, Garantiezeit & Aktuarik unter Experten-Parameter → Punkt 5.")
     if produkt_name == "Freies ETF-Depot":
         st.markdown(
             _step_html(
@@ -8560,9 +8631,9 @@ def render_produkt_detailseite(
 
         st.markdown("### 6. Schrittweiser Ablauf: Vom ersten bis zum letzten Euro")
         _render_timeline([
-            ("Monat 1 – Erster Euro und Aufteilung", f"Von deiner Start-Sparrate ({_fmt_eur(start_budget_real)}) gehen <b>{_fmt_eur2(av_eigen_m1)}</b> ins Altersvorsorgedepot; der Staat legt anteilig <b>{_fmt_eur2(av_zulage_m1)}</b> Grundzulage drauf. Die verbleibenden <b>{_fmt_eur2(rest_m1)}</b> kaufst du direkt im kostenlosen ETF-Depot."),
+            ("Monat 1 – Erster Euro und Aufteilung", f"Von deiner Start-Sparrate ({_fmt_eur(start_budget_real)}) gehen <b>{_fmt_eur2(av_eigen_m1)}</b> ins Altersvorsorgedepot; der Staat legt anteilig <b>{_fmt_eur2(av_zulage_m1)}</b> Zulage drauf" + (f" (davon {_fmt_eur2(av_kzul_m1)} Kinderzulage)" if av_kzul_m1 > 0.01 else " (Grundzulage)") + f". Die verbleibenden <b>{_fmt_eur2(rest_m1)}</b> kaufst du direkt im kostenlosen ETF-Depot."),
             (f"Jahr 1 bis {det_anspar_j} – Steuererstattung & Zinseszins", f"Im Monat {steuer.steuererstattung_monat} des Folgejahres fließt die Einkommensteuer-Erstattung (anfangs ca. <b>{_fmt_eur(av_erstattung_m1 * 12)}/Jahr</b>) automatisch in dein freies ETF-Depot und arbeitet dort zusätzlich. Im freien Teil prüft die Depotbank am 1. Januar die Vorabpauschale; der AV-Kern wächst steuerfrei."),
-            ("Vor Rentenbeginn – Gleitpfad & Umschichtung (Methoden A/B)", f"Aktiver Plan: {plan_txt} Der AV-Kern schichtet komplett steuerfrei um; im freien ETF-Depot lenkt Cashflow-Rebalancing neue Einzahlungen und Steuererstattungen zuerst ins Tagesgeld."),
+            ("Vor Rentenbeginn – Gleitpfad & Umschichtung (Block-Bootstrap)", f"Aktiver Plan: {plan_txt} Der AV-Kern schichtet komplett steuerfrei um; im freien ETF-Depot lenkt Cashflow-Rebalancing neue Einzahlungen und Steuererstattungen zuerst ins Tagesgeld."),
             (f"Stichtag Rentenbeginn (Jahr {det_anspar_j}) – Kapitalstand", f"Im deterministischen Modell stehen brutto <b>{_fmt_eur(rb_b)}</b> beziehungsweise netto nach latenten Steuern <b>{_fmt_eur(rb_n)}</b> bereit (AV-Kern-Anteil: {_fmt_pct(av_gef_ant, 0)})."),
             (f"Auszahlphase (Jahr {det_anspar_j} bis {det_anspar_j + det_entn_j}) – Monatliche Rente", f"Jeden Monat werden netto <b>{_fmt_eur(ziel_entnahme_real)} (real)</b> entnommen – proportional aus dem AV-Kern (100 % ESt-pflichtig) und dem freien Depot (FIFO-Gewinne mit effektiv {_fmt_pct(eff_etf_tax_r, 2)} nach Sparer-Pauschbetrag). Kumulierte Auszahlungen: <b>{_fmt_eur(kum_entn)}</b>, Auszahlungssteuern: <b>{_fmt_eur(entn_st_tot)}</b>."),
             ("Letzter Euro & Nachlass", f"Am Ende der simulierten {det_entn_j} Entnahmejahre verbleibt ein Netto-Restvermögen von <b>{_fmt_eur(rest_n)}</b> ({status_txt})."),
@@ -8703,7 +8774,7 @@ def render_produkt_detailseite(
         _render_timeline([
             ("Monat 1 – Erster Kauf als FIFO-Tranche", f"Deine Start-Sparrate von <b>{_fmt_eur(start_budget_real)}</b> kauft (nach {_fmt_pct(kosten.etf_ordergebuehr_quote, 2)} Ordergebühr) direkt MSCI-World-Anteile zum aktuellen Kurs und wird als eigene steuerliche Kauf-Tranche gespeichert."),
             ("Jeder 1. Januar – Vorabpauschale & Freibetrag", f"Zu Jahresbeginn wird der Sparer-Pauschbetrag ({_fmt_eur(steuer.sparer_pauschbetrag_pa)}) zurückgesetzt. Übersteigt die Vorabpauschale (nach {_fmt_pct(steuer.teilfreistellung_depot, 0)} Teilfreistellung) den Freibetrag, wird die Steuer automatisch aus Tagesgeld oder minimalem Anteilsverkauf beglichen und dem Einstandskurs gutgeschrieben."),
-            ("Vor Rentenbeginn – Gleitpfad & Cashflow-Rebalancing (Methoden A/B)", f"Aktiver Plan: {plan_txt} Neue Sparraten fließen vorrangig in den Tagesgeld-Puffer; nur darüber hinausgehende Umschichtungen verkaufen älteste ETF-Tranchen nach FIFO."),
+            ("Vor Rentenbeginn – Gleitpfad & Cashflow-Rebalancing (Block-Bootstrap)", f"Aktiver Plan: {plan_txt} Neue Sparraten fließen vorrangig in den Tagesgeld-Puffer; nur darüber hinausgehende Umschichtungen verkaufen älteste ETF-Tranchen nach FIFO."),
             (f"Stichtag Rentenbeginn (Jahr {det_anspar_j}) – Verfügbares Vermögen", f"Im deterministischen Szenario stehen brutto <b>{_fmt_eur(rb_b)}</b> und sofort liquidierbar nach Steuern <b>{_fmt_eur(rb_n)}</b> zur Verfügung (durchschnittlicher unversteuerter Gewinnanteil: {_fmt_pct(gq_etf, 1)})."),
             (f"Auszahlphase (Jahr {det_anspar_j} bis {det_anspar_j + det_entn_j}) – Flexibles Entsparen", f"Monatlich werden <b>{_fmt_eur(ziel_entnahme_real)} netto (real)</b> aus Tagesgeld und FIFO-ETF-Verkäufen entnommen. Kumulierte Auszahlungen: <b>{_fmt_eur(kum_entn)}</b>, gezahlte laufende Steuern: <b>{_fmt_eur(vap_tot)}</b>, Verkaufssteuern: <b>{_fmt_eur(entn_st_tot)}</b>."),
             ("Letzter Euro & Nachlass", f"Nach {det_entn_j} Jahren verbleiben <b>{_fmt_eur(rest_n)}</b> netto ({status_txt}). Restanteile bleiben unbegrenzt im Eigentum und gehen im Todesfall vollständig an die Erben über."),
@@ -8845,9 +8916,9 @@ def render_produkt_detailseite(
 
         st.markdown("### 6. Schrittweiser Ablauf: Vom ersten bis zum letzten Euro")
         _render_timeline([
-            ("Monat 1 – Erster Euro in zwei steuerliche Töpfe", f"Von <b>{_fmt_eur(start_budget_real)}</b> fließen <b>{_fmt_eur2(av_eigen_m1)}</b> plus <b>{_fmt_eur2(av_zulage_m1)}</b> Grundzulage in den geförderten Topf; die übrigen <b>{_fmt_eur2(rest_m1)}</b> landen im ungeförderten Topf desselben Depots."),
+            ("Monat 1 – Erster Euro in zwei steuerliche Töpfe", f"Von <b>{_fmt_eur(start_budget_real)}</b> fließen <b>{_fmt_eur2(av_eigen_m1)}</b> plus <b>{_fmt_eur2(av_zulage_m1)}</b> Zulage" + (f" (inkl. {_fmt_eur2(av_kzul_m1)} Kinderzulage)" if av_kzul_m1 > 0.01 else " (Grundzulage)") + f" in den geförderten Topf; die übrigen <b>{_fmt_eur2(rest_m1)}</b> landen im ungeförderten Topf desselben Depots."),
             (f"Jahr 1 bis {det_anspar_j} – Steuerfreies Wachstum & Erstattung", f"Im Monat {steuer.steuererstattung_monat} des Folgejahres wird die Steuererstattung (anfangs ca. <b>{_fmt_eur(av_erstattung_m1 * 12)}/Jahr</b>) direkt im ungeförderten Topf angelegt. Keine Vorabpauschale, laufend wirken TER ({_fmt_pct(kosten.ter_pa, 2)}) und AV-Depotgebühr ({_fmt_pct(kosten.av_depotgebuehr_pa, 2)})."),
-            ("Vor Rentenbeginn – Steuerfreier Gleitpfad (Methoden A/B)", f"Aktiver Plan: {plan_txt} Die komplette Umschichtung zwischen Aktien-ETF und sicherem Baustein erfolgt ohne einen einzigen Euro Abgeltungssteuer."),
+            ("Vor Rentenbeginn – Steuerfreier Gleitpfad (Block-Bootstrap)", f"Aktiver Plan: {plan_txt} Die komplette Umschichtung zwischen Aktien-ETF und sicherem Baustein erfolgt ohne einen einzigen Euro Abgeltungssteuer."),
             (f"Stichtag Rentenbeginn (Jahr {det_anspar_j}) – Auszahlungsentscheidung", f"Brutto-Guthaben: <b>{_fmt_eur(rb_b)}</b> | Netto-Liquidationswert: <b>{_fmt_eur(rb_n)}</b> | Alternative Start-Leibrente netto: <b>{lr_str}</b>."),
             (f"Auszahlphase (Jahr {det_anspar_j} bis {det_anspar_j + det_entn_j}) – Auszahlungsplan", f"Monatlich werden <b>{_fmt_eur(ziel_entnahme_real)} netto (real)</b> anteilig aus beiden Töpfen entnommen (gefördert 100 % ESt, ungefördert Hälfteregel). Kumulierte Netto-Auszahlungen: <b>{_fmt_eur(kum_entn)}</b>, gezahlte Auszahlungssteuern: <b>{_fmt_eur(entn_st_tot)}</b>."),
             ("Letzter Euro & Restkapital", f"Am Simulationsende verbleibt ein Netto-Restkapital von <b>{_fmt_eur(rest_n)}</b> ({status_txt})."),
@@ -8992,7 +9063,7 @@ def render_produkt_detailseite(
         _render_timeline([
             ("Monat 1 – Erster Euro ohne Provisionsabzug", f"Deine gesamte Start-Sparrate von <b>{_fmt_eur(start_budget_real)}</b> fließt ohne Alpha- oder Beta-Abzug zu 100 % in deinen ETF innerhalb der Nettopolice."),
             (f"Jahr 1 bis {det_anspar_j} – Steuerfreie Thesaurierung", f"Am 1. Januar werden die fixen Stückkosten (<b>{_fmt_eur(kosten.s3_netto_stueckkosten_pa)}</b>) entnommen; laufend wirken TER ({_fmt_pct(kosten.ter_pa, 2)}) und Gamma ({_fmt_pct(kosten.s3_netto_gamma_pa, 2)}). Keine Vorabpauschale."),
-            ("Vor Rentenbeginn – Steuerfreies Ablaufmanagement (Methoden A/B)", f"Aktiver Plan: {plan_txt} Die schrittweise Umschichtung in risikoärmere Bausteine erfolgt vollständig steuerfrei."),
+            ("Vor Rentenbeginn – Steuerfreies Ablaufmanagement (Block-Bootstrap)", f"Aktiver Plan: {plan_txt} Die schrittweise Umschichtung in risikoärmere Bausteine erfolgt vollständig steuerfrei."),
             (f"Stichtag Rentenbeginn (Jahr {det_anspar_j}) – Wahlrecht", f"Vertragsguthaben brutto: <b>{_fmt_eur(rb_b)}</b> (Gewinnanteil: {_fmt_pct(gq_s3, 1)}) | Netto bei Kapitalabfindung (12/62): <b>{_fmt_eur(rb_n)}</b> | Alternative lebenslange Netto-Leibrente (Ertragsanteil {_fmt_pct(ea_ratio, 0)}): <b>{lr_str}</b>."),
             (f"Auszahlphase (Jahr {det_anspar_j} bis {det_anspar_j + det_entn_j}) – Entnahmeplan", f"Jeden Monat werden <b>{_fmt_eur(ziel_entnahme_real)} netto (real)</b> entnommen. Auf den anteiligen Gewinn greifen nach 15 % Teilfreistellung und Hälfteregel aktuell effektiv ca. <b>{_fmt_pct(eff_s3_gewinn_tax_r, 2)}</b>. Kumulierte Auszahlungen: <b>{_fmt_eur(kum_entn)}</b>, Auszahlungssteuern: <b>{_fmt_eur(entn_st_tot)}</b>."),
             ("Letzter Euro & Nachlass", f"Nach {det_entn_j} Jahren verbleibt ein Netto-Restvermögen von <b>{_fmt_eur(rest_n)}</b> ({status_txt}). Bei Wahl der Leibrente läuft die Rente stattdessen lebenslang weiter."),
@@ -9154,7 +9225,7 @@ def render_produkt_detailseite(
         _render_timeline([
             ("Monat 1 – Erster Beitrag nach Zillmerung & Verwaltungskosten", f"Von <b>{_fmt_eur(start_budget_real)}</b> fließen <b>{_fmt_eur2(beta_m1_det)}</b> laufende Beitragskosten (Beta) und <b>{_fmt_eur2(alpha_m1_det)}</b> anteilige Abschlusskosten (Alpha) ab; netto arbeiten im ersten Monat <b>{_fmt_eur2(netto_in_m1_det)}</b> im ETF."),
             (f"Jahre 1 bis 5 vs. Jahre 6 bis {det_anspar_j} – Dynamik & laufendes Gamma", f"Nach {kosten.s3_brutto_alpha_monate} Monaten endet die Anfangs-Zillmerung; jede weitere Beitragsdynamik startet jedoch eine neue Alpha-Tranche ({'aktiv' if kosten.s3_brutto_alpha_auf_dynamik else 'deaktiviert'}). Durchgehend fallen {_fmt_pct(kosten.s3_brutto_beta_quote, 2)} Beta, {_fmt_pct(kosten.s3_brutto_gamma_pa, 3)} Gamma und {_fmt_pct(ter_h_eff, 2)} TER an – dafür 0 Euro Vorabpauschale."),
-            ("Ab 5 Jahre vor Rentenbeginn – Ablaufmanagement (Methoden A/B)", f"Aktiver Plan: {plan_txt} HDI schichtet monatlich kostenlos und steuerfrei in einen sicherheitsorientierten Zielfonds um."),
+            ("Ab 5 Jahre vor Rentenbeginn – Ablaufmanagement (Block-Bootstrap)", f"Aktiver Plan: {plan_txt} HDI schichtet monatlich kostenlos und steuerfrei in einen sicherheitsorientierten Zielfonds um."),
             (f"Stichtag Rentenbeginn (Jahr {det_anspar_j}) – Kapitalwahlrecht oder Verrentung", f"Fondsguthaben brutto: <b>{_fmt_eur(rb_b)}</b> (Gewinnanteil: {_fmt_pct(gq_s3, 1)}) | Netto bei Kapitalabfindung (12/62): <b>{_fmt_eur(rb_n)}</b> | Garantierte Start-Leibrente (Faktor {_fmt_num(kosten.s3_brutto_rentenfaktor_10k, 1)} Euro, Ertragsanteil {_fmt_pct(ea_ratio, 0)}): <b>{lr_str}</b>."),
             (f"Auszahlphase (Jahr {det_anspar_j} bis {det_anspar_j + det_entn_j}) – Laufender Bezug", f"Im Entnahmemodell werden monatlich <b>{_fmt_eur(ziel_entnahme_real)} netto (real)</b> ausgezahlt; pro Auszahlung wirken {_fmt_pct(kosten.s3_brutto_auszahlkosten_quote, 2)} Rentenkosten sowie die 12/62-Gewinnsteuer (ca. {_fmt_pct(eff_s3_gewinn_tax_r, 2)}). Kumulierte Netto-Auszahlungen: <b>{_fmt_eur(kum_entn)}</b>, Auszahlungssteuern: <b>{_fmt_eur(entn_st_tot)}</b>."),
             ("Letzter Euro & Todesfall", f"Am Ende der {det_entn_j} Jahre verbleiben <b>{_fmt_eur(rest_n)}</b> netto ({status_txt}). Bei Wahl der lebenslangen Leibrente übernimmt ab Aufbrauch des verfügbaren Guthabens die Langlebigkeitsreserve – im Todesfall entfällt dann allerdings ein Restguthaben."),
@@ -9185,10 +9256,10 @@ def main() -> None:
     )
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
-    # --- SIDEBAR: KLAR STRUKTURIERT IN BASIS (AUFGEKLAPPT) & EXPERTEN (EINGEKLAPPT) ---
+    # --- SIDEBAR: 3 KLARE BEREICHE (PERSONENBEZOGEN · AUSZAHLUNG · DEZENTE EXPERTEN) ---
     st.sidebar.markdown("### Simulationsparameter")
     st.sidebar.markdown(
-        '<div class="sidebar-caption">Nur Punkt 1 nötig für den Start · Punkte 2–8 optional · Erklärungen per ?</div>',
+        '<div class="sidebar-caption">Personenbezogen &amp; Auszahlung sofort bereit · Experten dezent ausblendbar · ? für Details</div>',
         unsafe_allow_html=True,
     )
 
@@ -9205,7 +9276,11 @@ def main() -> None:
     )
     sb_apply_slot = st.sidebar.empty()
 
-    st.sidebar.markdown("**Basis-Einstellungen**")
+    # =========================================================================
+    # GRUPPE 1: PERSONENBEZOGENE PARAMETER
+    # =========================================================================
+    st.sidebar.markdown('<div class="sb-group-title">Personenbezogene Parameter</div>', unsafe_allow_html=True)
+
     with st.sidebar.expander("1. Schnellstart: Sparrate, Rente, Alter & Kinder", expanded=True):
         start_budget_real = _slider_mit_eingabe(
             "Monatliche Sparrate heute (real, Euro)", 25, 15000, 500, 25, key="sb_start_budget",
@@ -9235,21 +9310,21 @@ def main() -> None:
             "Renteneintrittsalter (Jahre)", [55, 60, 62, 65, 67, 70, 72, 75], index=4,
             help=(
                 "Lebensalter beim Übergang von der Einzahl- in die Auszahlphase (Regelaltersgrenze für heutige Berufseinsteiger: 67 Jahre). "
-                "Bestimmt den gesetzlichen Ertragsanteil (§ 22 EStG, z. B. 17 % mit 67, 18 % mit 65, 11 % mit 75) für die Leibrente sowie die Anspardauer in Methode B."
+                "Bestimmt den gesetzlichen Ertragsanteil (§ 22 EStG, z. B. 17 % mit 67, 18 % mit 65, 11 % mit 75) für die Leibrente sowie die Anspardauer."
             ),
         )
         boot_start_alter = _slider_mit_eingabe(
             "Startalter bei Sparbeginn (Jahre)", 0, max(5, int(boot_renten_alter) - 1), min(26, int(boot_renten_alter) - 1), 1,
             key="sb_boot_start_alter", unit="J.",
             help_text=(
-                "Lebensalter beim ersten Sparbeitrag (Startwert: 26 Jahre). Ab Alter 0 (z. B. Kinderdepot/Frühstart) sind bis zu 75 Ansparjahre in Methode B simulierbar."
+                "Lebensalter beim ersten Sparbeitrag (Startwert: 26 Jahre). Ab Alter 0 (z. B. Kinderdepot/Frühstart) sind bis zu 75 Ansparjahre simulierbar."
             ),
         )
         boot_end_alter = _slider_mit_eingabe(
             "Endalter für Langlebigkeitstest (Jahre)", max(70, int(boot_renten_alter) + 5), 115, 100, 1,
             key="sb_boot_end_alter", unit="J.",
             help_text=(
-                "Alter, bis zu dem das Kapital in Methode B (Block-Bootstrap) die monatliche Wunschrente durchhalten muss. "
+                "Alter, bis zu dem das Kapital die monatliche Wunschrente durchhalten muss. "
                 "Alter 100 testet bewusst das Langlebigkeitsrisiko (33 Entnahmejahre ab Alter 67)."
             ),
         )
@@ -9274,7 +9349,7 @@ def main() -> None:
                 exact_step=10, unit="Euro",
                 help_text=(
                     "Jährliche maximale Kinderzulage je kindergeldberechtigtem Kind (Altersvorsorgereform: 300 Euro/Jahr; "
-                    "voller Betrag ab 150 Euro/Monat Eigenbeitrag, darunter anteilig). Skaliert mit der Fördergrenzen-Dynamik unter Punkt 4."
+                    "voller Betrag ab 150 Euro/Monat Eigenbeitrag, darunter anteilig). Skaliert mit der Fördergrenzen-Dynamik im Expertenbereich (Punkt 7)."
                 ),
             )
             kinderzulage_start_j = _slider_mit_eingabe(
@@ -9302,10 +9377,105 @@ def main() -> None:
             kinderzulage_start_j = int(st.session_state.get("sb_kinder_start_j__val", 1))
             kinderzulage_dauer_j = int(st.session_state.get("sb_kinder_dauer_j__val", 20))
 
-    with st.sidebar.expander("2. Auszahlungsform: Entnahmeplan, Leibrente & Kombi", expanded=False):
+    with st.sidebar.expander("2. Steuern (inkl. progressivem § 32a-Tarif)", expanded=False):
+        st_anspar_pct = _slider_mit_eingabe(
+            "Grenzsteuersatz Ansparphase (%)", 0, 50, 42, 1, key="sb_st_anspar",
+            unit="%",
+            help_text=(
+                "Persönlicher Grenzsteuersatz während der Einzahlphase (Spitzensteuersatz 42 % ab ca. 69.878 Euro zvE ≈ ca. 83.000 Euro Brutto; zum Berufseinstieg eines Ingenieurs ca. 36–38 %, im Karrieremittel meist 42 %). "
+                "Bestimmt direkt die jährliche Steuererstattung aus dem Altersvorsorgedepot."
+            ),
+        )
+        prog_est_aktiv = st.checkbox(
+            "Progressiver Einkommensteuertarif im Alter (§ 32a EStG)", value=True,
+            key="sb_prog_est_aktiv",
+            help=(
+                "Berechnet die Einkommensteuer im Ruhestand realistisch nach dem deutschen progressiven Tarif (inkl. 12.348 Euro realem Grundfreibetrag) oberhalb deines sonstigen Alterseinkommens – "
+                "anstatt eines pauschalen Einheitssteuersatzes."
+            ),
+        )
+        sonst_einkommen_real = _slider_mit_eingabe(
+            "Sonstiges steuerpfl. Alterseinkommen (€/J., real)", 0, 250000, 24000, 1000, key="sb_sonst_eink",
+            exact_step=100, unit="Euro", disabled=not prog_est_aktiv,
+            help_text=(
+                "Zu versteuerndes Einkommen im Ruhestand aus anderen Quellen in heutiger Kaufkraft. "
+                "Startwert 24.000 Euro: realistisches zu versteuerndes GRV-Renteneinkommen nach KV/PV für einen Ingenieur nach ~41 Beitragsjahren (100 % Rentenbesteuerung für Jahrgang ~2000). "
+                "Je höher dieser Sockel, desto höher dein Grenzsteuersatz auf Entnahmen aus AV-Depot und Schicht-3-Policen."
+            ),
+        )
+        st_alter_pct = _slider_mit_eingabe(
+            "Pauschaler Steuersatz im Alter (%)", 0, 50, 35, 1, key="sb_st_alter",
+            unit="%", disabled=prog_est_aktiv,
+            help_text=(
+                "Flacher Einkommensteuersatz in der Auszahlphase – wird nur verwendet, wenn der progressive § 32a-Tarif direkt darüber deaktiviert ist."
+            ),
+        )
+        st.markdown("---")
+        soli_auf_est = st.checkbox(
+            "Solidaritätszuschlag (5,5 Prozent) auf Einkommensteuer", value=False,
+            key="sb_soli_est",
+            help=(
+                "Erhöht die Einkommensteuer in Anspar- und Auszahlphase um 5,5 % Soli (relevant erst ab sehr hohen Einkommen oberhalb der Soli-Freigrenze). "
+                "Hinweis: In der Abgeltungssteuer (26,375 %) ist der Soli bereits eingerechnet."
+            ),
+        )
+        kist_satz = st.selectbox(
+            "Kirchensteuersatz", [0.0, 0.08, 0.09], format_func=lambda x: f"{x * 100:.0f} Prozent",
+            key="sb_kist_satz",
+            help=(
+                "Kirchensteuer auf die Einkommensteuer (8 % in Bayern/Baden-Württemberg, 9 % in übrigen Bundesländern). "
+                "Für Kapitalerträge im freien Depot kannst du die Abgeltungssteuer darunter direkt auf 27,819 % bzw. 27,995 % anheben."
+            ),
+        )
+        abg_pct = _slider_mit_eingabe(
+            "Abgeltungssteuer inkl. Soli (%)", 15.0, 40.0, 26.375, 0.125, key="sb_abg",
+            exact_step=0.005, unit="%", fmt="%.3f",
+            help_text=(
+                "Kapitalertragsteuersatz im freien ETF-Depot: Standard 26,375 % (25 % Abgeltungssteuer + 5,5 % Soli). "
+                "Mit 8 % Kirchensteuer: 27,819 %; mit 9 % Kirchensteuer: 27,995 %."
+            ),
+        )
+        tfs_etf_pct = _slider_mit_eingabe(
+            "Teilfreistellung für Aktien-ETF (%)", 0, 60, 30, 5, key="sb_tfs_etf",
+            exact_step=1, unit="%",
+            help_text=(
+                "Gesetzlicher steuerfreier Anteil von Kursgewinnen und Vorabpauschale bei Aktienfonds (§ 20 InvStG, ab 51 % Aktienquote regulär 30 %). "
+                "Senkt die effektive Abgeltungssteuer auf ETF-Gewinne von 26,375 % auf 18,46 %."
+            ),
+        )
+        tfs_s3_pct = _slider_mit_eingabe(
+            "Teilfreistellung für Schicht 3 (%)", 0, 50, 15, 5, key="sb_tfs_s3",
+            exact_step=1, unit="%",
+            help_text=(
+                "Gesetzliche Teilfreistellung auf Fondsgewinne innerhalb privater Rentenversicherungen (§ 20 Abs. 1 Nr. 6 Satz 9 EStG: regulär 15 %). "
+                "Zusammen mit der 12/62-Hälfteregel bleiben dadurch 57,5 % des Gewinns steuerfrei (42,5 % steuerpflichtig)."
+            ),
+        )
+        pauschbetrag = _slider_mit_eingabe(
+            "Jährlicher Sparer-Pauschbetrag (Euro)", 0, 6000, 1000, 100, key="sb_pauschbetrag",
+            exact_step=50, unit="Euro",
+            help_text=(
+                "Jährlicher Freibetrag für Kapitalerträge im freien ETF-Depot (1.000 Euro für Alleinstehende, 2.000 Euro für zusammen veranlagte Ehepaare). "
+                "Schützt zuerst Tagesgeldzinsen und Vorabpauschale, danach Verkaufsgewinne."
+            ),
+        )
+        erstattung_mon = st.selectbox(
+            "Monat der Steuererstattung im Folgejahr", list(range(1, 13)), index=6,
+            key="sb_erstattung_mon",
+            help=(
+                "Kalendermonat im Folgejahr, in dem die Einkommensteuer-Erstattung aus dem Altersvorsorgedepot vom Finanzamt eingeht und automatisch reinvestiert wird (Standard: Juli = Monat 7)."
+            ),
+        )
+
+    # =========================================================================
+    # GRUPPE 2: AUSZAHLUNGSOPTIONEN
+    # =========================================================================
+    st.sidebar.markdown('<div class="sb-group-title">Auszahlungsoptionen</div>', unsafe_allow_html=True)
+
+    with st.sidebar.expander("3. Auszahlungsform: Entnahmeplan, Leibrente & Kombi", expanded=False):
         st.caption(
-            "Entnahmeplan = flexibel & vererbbar · Leibrente = lebenslang garantiert (ab Rente) · "
-            "Kombi = erst Entnahmeplan, später Verrentung (höherer Rentenfaktor & weniger Steuern)."
+            "Entnahmeplan = flexibel & vererbbar · Leibrente = lebenslang garantiert · "
+            "Kombi = erst Entnahmeplan, später Verrentung."
         )
         ausz_modus_lbl = st.radio(
             "Auszahlungsform im Ruhestand",
@@ -9354,195 +9524,20 @@ def main() -> None:
                 "Z. B. 50 % = lebenslange Sockelrente sichern UND die anderen 50 % weiter am Aktienmarkt für Rendite und Nachlass investiert lassen."
             ),
         )
-        leibrente_dyn_pct = _slider_mit_eingabe(
-            "Jährliche Steigerung der Leibrente (% p.a.)",
-            0.0, 5.0, 1.5, 0.1,
-            key="sb_lr_dyn",
-            exact_step=0.05, unit="%", fmt="%.2f",
-            help_text=(
-                "Jährliche Erhöhung der laufenden Leibrente durch Überschussbeteiligung des Versicherers (wirkt auf jede Leibrente und Kombi-Rente). "
-                "0,0 % = rein nominal garantiert (Kaufkraft sinkt real um die Inflation); 1,5 % = vorsichtige Teildynamik; 2,0 % = voller Kaufkrafterhalt bei 2 % Inflation."
-            ),
-        )
-        rentengarantie_j = _slider_mit_eingabe(
-            "Rentengarantiezeit für Todesfallschutz (Jahre)",
-            0, 25, 10, 1,
-            key="sb_lr_garantie",
-            unit="J.",
-            help_text=(
-                "Zeitraum ab Verrentungsbeginn, in dem die Rente bei frühem Tod an Hinterbliebene weitergezahlt wird (bei Schicht 3 einkommensteuerfrei). "
-                "Danach endet die Zahlung und verrentetes Kapital geht an die Versichertengemeinschaft. Wird im Break-even- und Sterbetafel-Check als vererbbarer Restwert einbezogen."
-            ),
-        )
-        altersanpassung_rf = st.checkbox(
-            "Rentenfaktor bei späterer Verrentung aktuariell erhöhen (Kombi)",
-            value=True,
-            help=(
-                "Wenn im Kombi-Modus z. B. erst mit 75 statt 67 verrentet wird, ist die statistische Restlebenserwartung kürzer – "
-                "deshalb steigt der Rentenfaktor realistisch über das Verhältnis der versicherungsmathematischen Leibrenten-Barwertfaktoren."
-            ),
-        )
         v_info_alt = int(boot_renten_alter) if ausz_modus_code == "leibrente" else int(kombi_verrent_alter)
         st.caption(
             f"Vorschau Verrentung: {verrentungsquote_pct} % ab Alter {v_info_alt} → "
-            f"Ertragsanteil § 22 EStG: {_fmt_pct(ertragsanteil_fuer_alter(v_info_alt), 0)}."
+            f"Ertragsanteil § 22 EStG: {_fmt_pct(ertragsanteil_fuer_alter(v_info_alt), 0)}. "
+            f"(Rentendynamik, Garantiezeit & Aktuarik unter Experten-Parameter.)"
         )
 
-    st.sidebar.markdown("---")
-    st.sidebar.markdown("**Experten- & Detail-Einstellungen**")
-
-    with st.sidebar.expander("3. Block-Bootstrap: Experten-Kalibrierung", expanded=False):
-        st.caption("Feineinstellung der kapitalmarktrealistischen Marktsimulation (Reiter 3 & Sparratenrechner).")
-        boot_n_pfade = _slider_mit_eingabe(
-            "Anzahl der Bootstrap-Pfade", 50, 1000, 150, 25, key="sb_boot_n_pfade",
-            exact_step=10, unit="Pfade",
-            help_text=(
-                "Anzahl der simulierten Zukunftsszenarien in Methode B. "
-                "150–250 Pfade bieten ein sehr gutes Gleichgewicht aus Rechenzeit und stabilen Perzentilen; 500–1.000 Pfade glätten Extremwerte noch feiner."
-            ),
-        )
-        boot_stationaer = st.checkbox(
-            "Stationärer zirkulärer Block-Bootstrap (Politis & Romano)", value=True,
-            help=(
-                "Zieht zusammenhängende historische Kursblöcke mit geometrisch zufälliger Länge und zirkulärem Übergang. "
-                "Vorteil gegenüber starren Blöcken: kein Randverzerrungs-Bias (Edge-Bias) und keine künstlichen Schnittnähte alle 36 Monate."
-            ),
-        )
-        boot_regime_kopplung = st.checkbox(
-            "Volatilitäts-Regime-Kopplung an Blocknähten", value=True,
-            help=(
-                "Prüft am Ende jedes gezogenen Blocks, ob der Markt in einer Hochvolatilitäts-Phase (oberstes 25-%-Quartil) war, "
-                "und wählt den Folgeblock mit realistischer Übergangswahrscheinlichkeit (40 % Stress-Fortsetzung / 20 % Ruhe-zu-Stress -> exakt 25 % historische Krisenquote)."
-            ),
-        )
-        boot_block_m = _slider_mit_eingabe(
-            "Mittlere Blocklänge (Monate)", 6, 120, 36, 6, key="sb_boot_block_m",
-            exact_step=1, unit="M.",
-            help_text=(
-                "Durchschnittliche Länge der zusammenhängend übernommenen historischen MSCI-World-Abschnitte. "
-                "24–48 Monate bewahren realistische Bärenmärkte und Erholungsphasen; sehr kurze Blöcke unterschätzen Crash-Längen."
-            ),
-        )
-        boot_drift_daempfung_pct = _slider_mit_eingabe(
-            "Langfristige Rendite-Dämpfung (%-Pkt. p.a.)", 0.0, 5.0, 1.0, 0.25, key="sb_boot_drift_daempf",
-            exact_step=0.05, unit="%-Pkt.", fmt="%.2f",
-            help_text=(
-                "Zieht dauerhaft diesen Abschlag von der historischen Durchschnittsrendite (1972–2023) ab. "
-                "Standard 1,00 %-Pkt. entfernt den einmaligen Zinsrückgangs-Rückenwind der Vergangenheit und kalibriert den Median auf realistische ~5,5–6,0 % p.a. real."
-            ),
-        )
-        boot_startbew_pct = _slider_mit_eingabe(
-            "Startbewertungs-Normalisierung erste 10 J. (%-Pkt.)", 0.0, 4.0, 0.5, 0.25, key="sb_boot_startbew",
-            exact_step=0.05, unit="%-Pkt.", fmt="%.2f",
-            help_text=(
-                "Moderater CAPE-/Bewertungseffekt für die ersten 10 Jahre bei erhöhter Startbewertung: "
-                "Die erwartete Rendite wird im 1. Jahr um diesen Wert gedämpft und klingt bis Jahr 10 linear auf 0 ab (Standard 0,50 %-Pkt.)."
-            ),
-        )
-        boot_drift_unsich_pct = _slider_mit_eingabe(
-            "Langfristige Rendite-Unsicherheit je Pfad (%-Pkt.)", 0.0, 3.0, 0.75, 0.25, key="sb_boot_drift_unsich",
-            exact_step=0.05, unit="%-Pkt.", fmt="%.2f",
-            help_text=(
-                "Geschichtete Bayesianische Parameter-Unsicherheit (Standardabweichung je Pfad): "
-                "Jeder Pfad erhält einen eigenen langfristigen Trend-Offset, sodass echte strukturelle Boom- oder Schwäche-Dekaden abgebildet werden, ohne den Median zufällig zu verzerren."
-            ),
-        )
-        boot_mean_reversion = st.checkbox(
-            "Ausgewogener Bewertungskorridor (Blasen-Bremse)", value=True,
-            help=(
-                "Dämpft extreme mehrjährige Übertreibungen oberhalb von +35 % Log-Abweichung zum Pfad-Trend sanft ab, "
-                "lässt tiefe Krisen und verlorene Jahrzehnte aber realistisch bestehen."
-            ),
-        )
-        boot_fx_aktiv = st.checkbox(
-            "USD/EUR-Wechselkursrisiko simulieren (Euro-Anleger)", value=True,
-            help=(
-                "Ergänzt realistische Währungsschwankungen für Euro-Anleger als mittelwert-rückkehrenden Ornstein-Uhlenbeck-Prozess "
-                "(Halbwertszeit ca. 6 Jahre, leichte Safe-Haven-Korrelation in Krisen)."
-            ),
-        )
-        boot_fx_vola_pct = _slider_mit_eingabe(
-            "Effektive Währungs-Volatilität im MSCI World (% p.a.)", 0.0, 20.0, 6.0, 0.5, key="sb_boot_fx_vola",
-            exact_step=0.1, unit="%", fmt="%.1f", disabled=not boot_fx_aktiv,
-            help_text=(
-                "Effektive jährliche Wechselkursschwankung für einen Euro-Anleger im MSCI World (~68–72 % USD-Gewicht → 6,0 % p.a. realistisch)."
-            ),
-        )
-        boot_makro_kopplung = st.checkbox(
-            "Aktien-Inflations-Zins-Kopplung (Stagflations-Realismus)", value=True,
-            help=(
-                "Verknüpft schwache Börsenjahre leicht negativ mit Inflationsschocks und lässt Notenbank-/Tagesgeldzinsen auf Inflation und Rezession reagieren "
-                "(wirkt bei aktivierten dynamischen Makro-Zyklen unter Punkt 6)."
-            ),
-        )
-        boot_stresstest = st.selectbox(
-            "Optionaler Rentenstart-Stresstest (Sequence-of-Returns)",
-            [
-                "Kein künstlicher Schock",
-                "-30 % Crash im 1. Rentenjahr",
-                "Verlorenes Jahrzehnt ab Rentenbeginn",
-            ],
-            index=0,
-            help=(
-                "Legt auf ALLE Bootstrap-Pfade einen gezielten Börsen-Schock exakt zum Renteneintritt (Sequence-of-Returns-Risiko). "
-                "Ideal, um die Robustheit von Gleitpfad, Entnahmehöhe und Leibrente im Ernstfall zu prüfen."
-            ),
-        )
-        boot_seed = st.number_input(
-            "Zufalls-Seed für Reproduzierbarkeit", value=42, step=1,
-            help="Startwert für den Zufallsgenerator der Bootstrap-Pfade. Gleicher Seed = exakt reproduzierbare Ergebnisse; anderer Seed = neue zufällige Pfadstichprobe.",
-        )
-
-    with st.sidebar.expander("4. Inflation, Dynamik & Vorabpauschale", expanded=False):
-        inflation_pct = _slider_mit_eingabe(
-            "Ziel-Inflation pro Jahr (%)", 0.0, 8.0, 2.0, 0.1, key="sb_inflation",
-            exact_step=0.05, unit="%", fmt="%.2f",
-            help_text=(
-                "Langfristige mittlere Preissteigerungsrate (EZB-Ziel: 2,0 %). "
-                "Bestimmt den Kaufkraftverlust zwischen Nominal- und Realwerten sowie den Ankerpunkt für dynamische Inflationszyklen."
-            ),
-        )
-        dyn_spar_pct = _slider_mit_eingabe(
-            "Dynamik der Sparrate pro Jahr (%)", 0.0, 8.0, 2.0, 0.1, key="sb_dyn_spar",
-            exact_step=0.05, unit="%", fmt="%.2f",
-            help_text=(
-                "Jährliche prozentuale Erhöhung der monatlichen Einzahlung. "
-                "Gleich der Inflation (2,0 %) = konstante reale Sparanstrengung; 0 % = nominal gleichbleibende Sparrate (real sinkend). "
-                "Hinweis: Bei der HARF22 löst jede Dynamik-Stufe ggf. neue Abschlusskosten aus."
-            ),
-        )
-        dyn_entn_pct = _slider_mit_eingabe(
-            "Dynamik der Entnahme pro Jahr (%)", 0.0, 8.0, 2.0, 0.1, key="sb_dyn_entn",
-            exact_step=0.05, unit="%", fmt="%.2f",
-            help_text=(
-                "Jährliche Steigerung der nominalen Netto-Auszahlung im Entnahmeplan. "
-                "Gleich der Inflation (2,0 %) sichert eine real gleichbleibende Kaufkraft während der gesamten Rentenphase."
-            ),
-        )
-        dyn_foerd_pct = _slider_mit_eingabe(
-            "Dynamik der Fördergrenze pro Jahr (%)", 0.0, 6.0, 0.0, 0.1, key="sb_dyn_foerd",
-            exact_step=0.05, unit="%", fmt="%.2f",
-            help_text=(
-                "Jährliche Anpassung der staatlichen Fördergrenze im Altersvorsorgedepot (Startwert: 150 Euro/Monat Eigenbeitrag + 45 Euro/Monat Grundzulage + ggf. Kinderzulage). "
-                "0,0 % = konservativ ohne politische Erhöhung (kalte Progression); 2,0 % = voller Inflationsausgleich."
-            ),
-        )
-        basiszins_pct = _slider_mit_eingabe(
-            "Ziel-Basiszins Vorabpauschale (%)", 0.0, 8.0, 2.5, 0.1, key="sb_basiszins",
-            exact_step=0.05, unit="%", fmt="%.2f",
-            help_text=(
-                "Jährlicher BMF-Basiszins nach § 18 InvStG zur Berechnung der Vorabpauschale auf thesaurierende ETFs im freien Depot "
-                "(Basisertrag = 70 % × Basiszins × Jahresanfangswert, gedeckelt auf Jahresgewinn). Höhere Zinsen erhöhen die Vorabpauschale und stärken steuerfreie Mäntel."
-            ),
-        )
-
-    with st.sidebar.expander("5. Portfolio-Gewichtung & Umschichtung (Block-Bootstrap)", expanded=False):
+    with st.sidebar.expander("4. Portfolio-Gewichtung & Umschichtung", expanded=False):
         aktien_einzahl_pct = _slider_mit_eingabe(
             "Aktienquote MSCI World Einzahlphase (%)", 0, 100, 100, 5, key="sb_aktien_ein",
             exact_step=1, unit="%",
             help_text=(
-                "Zielanteil des MSCI World am Portfolio während der Ansparphase (Methoden A & B); der Rest liegt im verzinsten Tagesgeld-/Geldmarktbaustein. "
-                "100 % maximiert langfristiges Wachstum bei langem Horizont (41 Jahre)."
+                "Zielanteil des MSCI World am Portfolio während der Ansparphase (Block-Bootstrap & Sparratenrechner); der Rest liegt im verzinsten Tagesgeld-/Geldmarktbaustein. "
+                "100 % maximiert langfristiges Wachstum bei langem Horizont."
             ),
         )
         st.caption(f"Tagesgeld-Anteil Einzahlphase: {100 - aktien_einzahl_pct} Prozent")
@@ -9550,7 +9545,7 @@ def main() -> None:
             "Aktienquote MSCI World Auszahlphase (%)", 0, 100, 70, 5, key="sb_aktien_aus",
             exact_step=1, unit="%",
             help_text=(
-                "Ziel-Aktienquote ab Rentenbeginn (Methoden A & B). "
+                "Ziel-Aktienquote ab Rentenbeginn (Block-Bootstrap & Sparratenrechner). "
                 "Eine Reduktion auf 60–80 % Aktien plus 20–40 % Tagesgeldpuffer dämpft das Sequence-of-Returns-Risiko bei Börsencrashs zum Rentenstart."
             ),
         )
@@ -9582,6 +9577,7 @@ def main() -> None:
         )
         cf_rebalancing_etf = st.checkbox(
             "Cashflow-Rebalancing im freien ETF-Depot", value=True,
+            key="sb_cf_rebal",
             help=(
                 "Lenkt laufende Sparraten und Steuererstattungen während der Umschichtung vorrangig ins Tagesgeld, statt alte ETF-Anteile steuerpflichtig (FIFO) zu verkaufen. "
                 "Reduziert vorgezogene Abgeltungssteuern deutlich."
@@ -9589,301 +9585,597 @@ def main() -> None:
         )
         vers_ablaufmanagement = st.checkbox(
             "Ablaufmanagement in Schicht-3-Policen nutzen", value=True,
+            key="sb_vers_ablauf",
             help=(
                 "Wenn aktiv, nutzen Nettopolice und HARF22 denselben steuerfreien Gleitpfad vor Rentenbeginn. "
                 "Wenn deaktiviert, schichten Policen erst am Stichtag Rentenbeginn einmalig um."
             ),
         )
 
-    with st.sidebar.expander("6. Makro-Zyklen, § 32a-Progression & Steuerreform", expanded=False):
-        st.caption("Alle realistischen Erweiterungen können hier einzeln aktiviert oder wieder abgewählt werden.")
-        dyn_makro_aktiv = st.checkbox(
-            "Dynamische Zins-, Inflations- und Dividendenzyklen", value=True,
-            help=(
-                "Lässt Inflation, Tagesgeldzins, Vorabpauschalen-Basiszins und Dividendenrendite realistisch in mehrjährigen Zyklen um deine Zielwerte schwanken (AR(1)-Prozess), "
-                "statt über Jahrzehnte konstante Sätze anzunehmen."
-            ),
-        )
-        st.markdown("---")
-        prog_est_aktiv = st.checkbox(
-            "Progressiver Einkommensteuertarif im Alter (§ 32a EStG)", value=True,
-            help=(
-                "Berechnet die Einkommensteuer im Ruhestand realistisch nach dem deutschen progressiven Tarif (inkl. 12.348 Euro realem Grundfreibetrag) oberhalb deines sonstigen Alterseinkommens – "
-                "anstatt eines pauschalen Einheitssteuersatzes."
-            ),
-        )
-        sonst_einkommen_real = _slider_mit_eingabe(
-            "Sonstiges steuerpfl. Alterseinkommen (€/J., real)", 0, 250000, 24000, 1000, key="sb_sonst_eink",
-            exact_step=100, unit="Euro", disabled=not prog_est_aktiv,
-            help_text=(
-                "Zu versteuerndes Einkommen im Ruhestand aus anderen Quellen in heutiger Kaufkraft. "
-                "Startwert 24.000 Euro: realistisches zu versteuerndes GRV-Renteneinkommen nach KV/PV für einen Ingenieur nach ~41 Beitragsjahren (100 % Rentenbesteuerung für Jahrgang ~2000). "
-                "Je höher dieser Sockel, desto höher dein Grenzsteuersatz auf Entnahmen aus AV-Depot und Schicht-3-Policen."
-            ),
-        )
-        st.markdown("---")
-        reform_aktiv = st.checkbox(
-            "Künftige Steuerreform simulieren (Stresstest)", value=False,
-            help=(
-                "Aktiviert einen politischen Stresstest: Ab dem gewählten Simulationsjahr steigen Abgeltungssteuer und/oder Einkommensteuer dauerhaft an. "
-                "Zeigt, welche Produktklasse besonders anfällig für künftige Steuererhöhungen ist."
-            ),
-        )
-        reform_ab_jahr = _slider_mit_eingabe(
-            "Steuerreform greift ab Simulationsjahr", 1, 75, 15, 1, key="sb_reform_jahr",
-            unit="Jahr", disabled=not reform_aktiv,
-            help_text="Simulationsjahr (ab Sparbeginn), ab dem die erhöhten Steuersätze des Stresstests wirksam werden.",
-        )
-        reform_abg_pct = _slider_mit_eingabe(
-            "Neue Abgeltungssteuer ab Reformjahr (%)", 20.0, 45.0, 30.0, 0.5, key="sb_reform_abg",
-            exact_step=0.1, unit="%", fmt="%.1f", disabled=not reform_aktiv,
-            help_text="Neuer Kapitalertragsteuersatz (inkl. Soli) im freien ETF-Depot ab dem Reformjahr – betrifft Vorabpauschale, Zinsen und spätere ETF-Verkäufe.",
-        )
-        reform_est_zuschlag_pct = _slider_mit_eingabe(
-            "Einkommensteuer-Zuschlag ab Reformjahr (%-Pkt.)", 0.0, 12.0, 2.0, 0.5, key="sb_reform_est_zuschlag",
-            exact_step=0.1, unit="%-Pkt.", fmt="%.1f", disabled=not reform_aktiv,
-            help_text="Pauschaler Aufschlag in Prozentpunkten auf den persönlichen Einkommensteuersatz im Ruhestand ab dem Reformjahr.",
-        )
+    # =========================================================================
+    # GRUPPE 3: EXPERTEN-PARAMETER (OPTISCH DEZENT AUS-/EINBLENDBAR, STATE-PERSISTENT)
+    # =========================================================================
+    expert_defaults: Dict[str, Any] = {
+        "leibrente_dyn_pct": 1.50,
+        "rentengarantie_j": 10,
+        "altersanpassung_rf": True,
+        "ter_pct": 0.20,
+        "av_geb_pct": 0.30,
+        "av_rf": 25.0,
+        "etf_geb_pct": 0.00,
+        "etf_ord_pct": 0.00,
+        "s3_n_gamma_pct": 0.20,
+        "s3_n_stueck": 36,
+        "s3_n_rf": 26.5,
+        "s3_b_alpha_pct": 2.50,
+        "s3_b_alpha_m": 60,
+        "s3_b_alpha_dyn": True,
+        "s3_b_beta_pct": 11.00,
+        "s3_b_stueck": 0,
+        "s3_b_gamma_pct": 0.156,
+        "s3_b_gamma_aus_pct": 0.000,
+        "s3_b_auszahl_pct": 1.50,
+        "s3_b_ter_override": False,
+        "s3_b_ter_pct": 0.04,
+        "s3_b_rf": 21.0,
+        "inflation_pct": 2.00,
+        "dyn_spar_pct": 2.00,
+        "dyn_entn_pct": 2.00,
+        "dyn_foerd_pct": 0.00,
+        "basiszins_pct": 2.50,
+        "dyn_makro_aktiv": True,
+        "reform_aktiv": False,
+        "reform_ab_jahr": 15,
+        "reform_abg_pct": 30.0,
+        "reform_est_zuschlag_pct": 2.0,
+        "boot_n_pfade": 150,
+        "boot_stationaer": True,
+        "boot_regime_kopplung": True,
+        "boot_block_m": 36,
+        "boot_drift_daempfung_pct": 1.00,
+        "boot_startbew_pct": 0.50,
+        "boot_drift_unsich_pct": 0.75,
+        "boot_mean_reversion": True,
+        "boot_fx_aktiv": True,
+        "boot_fx_vola_pct": 6.0,
+        "boot_makro_kopplung": True,
+        "boot_stresstest": "Kein künstlicher Schock",
+        "boot_seed": 42,
+        "excel_pfad": str(DEFAULT_EXCEL),
+        "sheet_name": "Tabelle1",
+        "skalierung": 1_000_000.0,
+        "bereinige_spikes": True,
+        "dividenden_pct": 2.00,
+    }
+    if "expert_store_v23" not in st.session_state:
+        st.session_state["expert_store_v23"] = dict(expert_defaults)
+    exp = st.session_state["expert_store_v23"]
 
-    with st.sidebar.expander("7. Steuern (Basisparameter)", expanded=False):
-        st_anspar_pct = _slider_mit_eingabe(
-            "Grenzsteuersatz Ansparphase (%)", 0, 50, 42, 1, key="sb_st_anspar",
-            unit="%",
-            help_text=(
-                "Persönlicher Grenzsteuersatz während der Einzahlphase (Spitzensteuersatz 42 % ab ca. 69.878 Euro zvE ≈ ca. 83.000 Euro Brutto; zum Berufseinstieg eines Ingenieurs ca. 36–38 %, im Karrieremittel meist 42 %). "
-                "Bestimmt direkt die jährliche Steuererstattung aus dem Altersvorsorgedepot."
-            ),
-        )
-        st_alter_pct = _slider_mit_eingabe(
-            "Pauschaler Steuersatz im Alter (%)", 0, 50, 35, 1, key="sb_st_alter",
-            unit="%", disabled=prog_est_aktiv,
-            help_text=(
-                "Flacher Einkommensteuersatz in der Auszahlphase – wird nur verwendet, wenn der progressive § 32a-Tarif unter Punkt 5 deaktiviert ist."
-            ),
-        )
-        soli_auf_est = st.checkbox(
-            "Solidaritätszuschlag (5,5 Prozent) auf Einkommensteuer", value=False,
-            help=(
-                "Erhöht die Einkommensteuer in Anspar- und Auszahlphase um 5,5 % Soli (relevant erst ab sehr hohen Einkommen oberhalb der Soli-Freigrenze). "
-                "Hinweis: In der Abgeltungssteuer (26,375 %) ist der Soli bereits eingerechnet."
-            ),
-        )
-        kist_satz = st.selectbox(
-            "Kirchensteuersatz", [0.0, 0.08, 0.09], format_func=lambda x: f"{x * 100:.0f} Prozent",
-            help=(
-                "Kirchensteuer auf die Einkommensteuer (8 % in Bayern/Baden-Württemberg, 9 % in übrigen Bundesländern). "
-                "Für Kapitalerträge im freien Depot kannst du die Abgeltungssteuer darunter direkt auf 27,819 % bzw. 27,995 % anheben."
-            ),
-        )
-        abg_pct = _slider_mit_eingabe(
-            "Abgeltungssteuer inkl. Soli (%)", 15.0, 40.0, 26.375, 0.125, key="sb_abg",
-            exact_step=0.005, unit="%", fmt="%.3f",
-            help_text=(
-                "Kapitalertragsteuersatz im freien ETF-Depot: Standard 26,375 % (25 % Abgeltungssteuer + 5,5 % Soli). "
-                "Mit 8 % Kirchensteuer: 27,819 %; mit 9 % Kirchensteuer: 27,995 %."
-            ),
-        )
-        tfs_etf_pct = _slider_mit_eingabe(
-            "Teilfreistellung für Aktien-ETF (%)", 0, 60, 30, 5, key="sb_tfs_etf",
-            exact_step=1, unit="%",
-            help_text=(
-                "Gesetzlicher steuerfreier Anteil von Kursgewinnen und Vorabpauschale bei Aktienfonds (§ 20 InvStG, ab 51 % Aktienquote regulär 30 %). "
-                "Senkt die effektive Abgeltungssteuer auf ETF-Gewinne von 26,375 % auf 18,46 %."
-            ),
-        )
-        tfs_s3_pct = _slider_mit_eingabe(
-            "Teilfreistellung für Schicht 3 (%)", 0, 50, 15, 5, key="sb_tfs_s3",
-            exact_step=1, unit="%",
-            help_text=(
-                "Gesetzliche Teilfreistellung auf Fondsgewinne innerhalb privater Rentenversicherungen (§ 20 Abs. 1 Nr. 6 Satz 9 EStG: regulär 15 %). "
-                "Zusammen mit der 12/62-Hälfteregel bleiben dadurch 57,5 % des Gewinns steuerfrei (42,5 % steuerpflichtig)."
-            ),
-        )
-        pauschbetrag = _slider_mit_eingabe(
-            "Jährlicher Sparer-Pauschbetrag (Euro)", 0, 6000, 1000, 100, key="sb_pauschbetrag",
-            exact_step=50, unit="Euro",
-            help_text=(
-                "Jährlicher Freibetrag für Kapitalerträge im freien ETF-Depot (1.000 Euro für Alleinstehende, 2.000 Euro für zusammen veranlagte Ehepaare). "
-                "Schützt zuerst Tagesgeldzinsen und Vorabpauschale, danach Verkaufsgewinne."
-            ),
-        )
-        erstattung_mon = st.selectbox(
-            "Monat der Steuererstattung im Folgejahr", list(range(1, 13)), index=6,
-            help=(
-                "Kalendermonat im Folgejahr, in dem die Einkommensteuer-Erstattung aus dem Altersvorsorgedepot vom Finanzamt eingeht und automatisch reinvestiert wird (Standard: Juli = Monat 7)."
-            ),
-        )
+    st.sidebar.markdown('<div class="sb-group-title sb-expert-grp">Experten-Parameter</div>', unsafe_allow_html=True)
+    _toggle_fn = getattr(st.sidebar, "toggle", st.sidebar.checkbox)
+    show_experts = _toggle_fn(
+        "Experten-Parameter einblenden",
+        value=False,
+        key="sb_show_experts",
+        help=(
+            "Blendet die 5 weiterführenden Feineinstellungen ein (Leibrenten-Aktuarik, Produktkosten & Rentenfaktoren, "
+            "Makro/Inflation/Steuerreform, Block-Bootstrap-Kalibrierung, Datenquelle). "
+            "Beim Ausblenden bleiben alle zuvor geänderten Expertenwerte vollständig erhalten."
+        ),
+    )
 
-    with st.sidebar.expander("8. Produktkosten und Rentenfaktoren", expanded=False):
-        st.markdown("**Allgemeine ETF- und Depotkosten**")
-        ter_pct = _slider_mit_eingabe(
-            "Jährliche Fondskosten ETF – TER (%)", 0.0, 2.50, 0.20, 0.01, key="sb_ter",
-            exact_step=0.01, unit="%", fmt="%.2f",
-            help_text=(
-                "Total Expense Ratio (laufende jährliche Produktkosten des MSCI-World-ETFs). "
-                "Typisch für günstige Welt-ETFs sind 0,04 % bis 0,22 % p.a.; wird täglich direkt aus dem Fondsvermögen entnommen."
-            ),
-        )
-        av_geb_pct = _slider_mit_eingabe(
-            "Depotgebühr Altersvorsorgedepot (% p.a.)", 0.0, 2.00, 0.30, 0.05, key="sb_av_geb",
-            exact_step=0.01, unit="%", fmt="%.2f",
-            help_text=(
-                "Laufende jährliche Verwaltungsgebühr des künftigen Altersvorsorgedepot-Anbieters auf das gesamte AV-Guthaben (gefördert + ungefördert). "
-                "Entscheidender Hebel zwischen 'Altersvorsorgedepot komplett' und 'Hybrid'."
-            ),
-        )
-        av_rf = _slider_mit_eingabe(
-            "AV-Depot Rentenfaktor je 10.000 €", 10.0, 50.0, 25.0, 0.5, key="sb_av_rf",
-            exact_step=0.1, unit="Euro", fmt="%.1f",
-            help_text=(
-                "Monatliche Brutto-Leibrente je 10.000 Euro Vertragsguthaben bei Verrentung zu Rentenbeginn. "
-                "Dient für die informative Spalte 'Start-Leibrente' in den Ergebnistabellen (beeinflusst nicht den flexiblen Auszahlungsplan)."
-            ),
-        )
-        etf_geb_pct = _slider_mit_eingabe(
-            "Depotgebühr freies ETF-Depot (% p.a.)", 0.0, 1.50, 0.00, 0.05, key="sb_etf_geb",
-            exact_step=0.01, unit="%", fmt="%.2f",
-            help_text="Laufende jährliche Verwahrentgelte des Wertpapierdepots (bei Direktbrokern/Neobrokern regulär 0,00 %; bei Filialbanken teils 0,10–0,40 %).",
-        )
-        etf_ord_pct = _slider_mit_eingabe(
-            "Ordergebühr freies ETF-Depot (%)", 0.0, 5.00, 0.00, 0.10, key="sb_etf_ord",
-            exact_step=0.01, unit="%", fmt="%.2f",
-            help_text="Prozentualer Kaufaufschlag pro Sparplanausführung oder Rebalancing-Kauf im freien ETF-Depot (bei kostenlosen ETF-Sparplänen 0,00 %).",
-        )
-        st.markdown("---")
-        st.markdown("**Schicht 3 Nettopolice**")
-        s3_n_gamma_pct = _slider_mit_eingabe(
-            "Nettopolice Guthabenkosten Gamma (% p.a.)", 0.0, 2.00, 0.20, 0.05, key="sb_s3_n_gamma",
-            exact_step=0.01, unit="%", fmt="%.2f",
-            help_text=(
-                "Laufende prozentuale Verwaltungskosten des Versicherers auf das gesamte Vertragsguthaben (zusätzlich zur ETF-TER). "
-                "Gute Honorartarife liegen bei 0,10–0,30 % p.a.; ab ca. 0,45 % ist der Steuervorteil gegenüber einem kostenlosen ETF-Depot oft aufgebraucht."
-            ),
-        )
-        s3_n_stueck = _slider_mit_eingabe(
-            "Nettopolice Stückkosten (€/Jahr)", 0, 300, 36, 6, key="sb_s3_n_stueck",
-            exact_step=1, unit="Euro",
-            help_text=(
-                "Jährliche fixe Vertragsgebühr der Nettopolice (typisch 24–48 Euro/Jahr). "
-                "Wirkt besonders bei kleineren Sparraten prozentual stark, fällt bei großen Guthaben kaum noch ins Gewicht."
-            ),
-        )
-        s3_n_rf = _slider_mit_eingabe(
-            "Nettopolice Rentenfaktor je 10.000 €", 10.0, 50.0, 26.5, 0.5, key="sb_s3_n_rf",
-            exact_step=0.1, unit="Euro", fmt="%.1f",
-            help_text="Garantierter bzw. kalkulatorischer Rentenfaktor der Nettopolice (monatliche Brutto-Leibrente je 10.000 Euro Guthaben; wird nach günstigem Ertragsanteil besteuert).",
-        )
-        st.markdown("---")
-        st.markdown("**HARF22 Bruttopolice (HDI CleverInvest – Hauptversicherung)**")
-        s3_b_alpha_pct = _slider_mit_eingabe(
-            "HARF22 Abschlusskosten Alpha (%)", 0.0, 8.0, 2.50, 0.10, key="sb_s3_b_alpha",
-            exact_step=0.05, unit="%", fmt="%.2f",
-            help_text=(
-                "Abschluss- und Vertriebskosten bezogen auf die gesamte vereinbarte Beitragssumme (§ 4 DeckRV, HDI CleverInvest: 2,50 %). "
-                "Werden über die ersten Vertragsjahre (Zillmerung) direkt vom Beitrag abgezogen und bremsen den frühen Zinseszins."
-            ),
-        )
-        s3_b_alpha_m = _slider_mit_eingabe(
-            "HARF22 Verteilung Alpha (Monate)", 12, 120, 60, 12, key="sb_s3_b_alpha_m",
-            exact_step=1, unit="M.",
-            help_text="Zeitraum in Monaten, über den die Abschlusskosten (Alpha) gleichmäßig verteilt werden (gesetzlicher Standard in Deutschland: 60 Monate = 5 Jahre).",
-        )
-        s3_b_alpha_dyn = st.checkbox(
-            "HARF22 Abschlusskosten auf jährliche Beitragsdynamik erheben", value=True,
-            help=(
-                "Laut HDI-Vertrag löst jede jährliche Dynamik-Erhöhung der Sparrate eine neue Abschlusskosten-Tranche auf die erhöhte Restbeitragssumme aus "
-                "(jeweils verteilt über bis zu 60 Monate)."
-            ),
-        )
-        s3_b_beta_pct = _slider_mit_eingabe(
-            "HARF22 laufende Beitragskosten Beta (%)", 0.0, 20.0, 11.00, 0.10, key="sb_s3_b_beta",
-            exact_step=0.05, unit="%", fmt="%.2f",
-            help_text=(
-                "Prozentuale Verwaltungskosten, die dauerhaft von jeder einzelnen monatlichen Einzahlung abgezogen werden "
-                "(HDI CleverInvest Hauptversicherung: ca. 10,99 % p.a. bzw. 126,55 Euro/Jahr bei 95,94 Euro/Monat inkl. Stückkosten)."
-            ),
-        )
-        s3_b_stueck = _slider_mit_eingabe(
-            "HARF22 separate Stückkosten (€/Jahr)", 0, 300, 0, 6, key="sb_s3_b_stueck",
-            exact_step=1, unit="Euro",
-            help_text=(
-                "Zusätzliche jährliche Fixgebühr in Euro. Bei HDI bereits in den laufenden Beitragskosten (Beta) enthalten, daher standardmäßig 0 Euro. "
-                "Für ein Split-Modell (z. B. 8,0 % Beta + 36 Euro Stückkosten) frei einstellbar."
-            ),
-        )
-        s3_b_gamma_pct = _slider_mit_eingabe(
-            "HARF22 Guthabenkosten Anspar Gamma (%)", 0.0, 2.0, 0.156, 0.002, key="sb_s3_b_gamma",
-            exact_step=0.001, unit="%", fmt="%.3f",
-            help_text=(
-                "Laufende prozentuale Verwaltungskosten auf das Vertragsguthaben während der Ansparphase "
-                "(HDI CleverInvest: monatlich 0,013 % des Fondsguthabens = 0,156 % p.a.)."
-            ),
-        )
-        s3_b_gamma_aus_pct = _slider_mit_eingabe(
-            "HARF22 Guthabenkosten Auszahl Gamma (%)", 0.0, 2.0, 0.000, 0.010, key="sb_s3_b_gamma_aus",
-            exact_step=0.001, unit="%", fmt="%.3f",
-            help_text=(
-                "Laufende Guthabenkosten während der Auszahlphase. Bei HDI enden die 0,013 %/Monat regulär zum Rentenbeginn (0,000 %); "
-                "bei verschobenem Rentenbeginn im Entnahmeplan kann hier z. B. 0,156 % eingestellt werden."
-            ),
-        )
-        s3_b_auszahl_pct = _slider_mit_eingabe(
-            "HARF22 Kosten ab Rentenbeginn (%)", 0.0, 6.0, 1.50, 0.25, key="sb_s3_b_auszahl",
-            exact_step=0.05, unit="%", fmt="%.2f",
-            help_text=(
-                "Verwaltungskosten auf laufende Auszahlungen ab Rentenbeginn (HDI CleverInvest: 1,50 % der laufenden Rentenzahlung; "
-                "im garantierten Rentenfaktor für die Leibrente bereits eingerechnet)."
-            ),
-        )
-        s3_b_ter_override = st.checkbox(
-            "HARF22 abweichende Fondskosten (TER) verwenden", value=False,
-            help=(
-                "Standardmäßig nutzen alle 5 Strategien denselben ETF-TER für einen fairen Produktvergleich. "
-                "Aktivieren, um gezielt den Amundi Prime Global (0,04 % TER laut HDI-Angebot) oder teure aktive Fonds (1,5–2,5 %) zu testen."
-            ),
-        )
-        s3_b_ter_pct = _slider_mit_eingabe(
-            "HARF22 eigene Fondskosten TER (%)", 0.0, 3.00, 0.04, 0.01, key="sb_s3_b_ter",
-            exact_step=0.01, unit="%", fmt="%.2f", disabled=not s3_b_ter_override,
-            help_text="Abweichende jährliche Fondskosten (TER) ausschließlich für den ETF/Fonds innerhalb der HARF22 Bruttopolice.",
-        )
-        s3_b_rf = _slider_mit_eingabe(
-            "HARF22 Rentenfaktor je 10.000 €", 10.0, 50.0, 21.0, 0.5, key="sb_s3_b_rf",
-            exact_step=0.1, unit="Euro", fmt="%.1f",
-            help_text=(
-                "Garantierter Rentenfaktor laut HDI-Angebot (Alter 67): 21,00 Euro bei 100 % Sicherungsvermögen (bei 50 % Rentenbezugsfonds: 10,50 Euro). "
-                "Nicht garantierte Überschuss-Faktoren (Deklaration 2022): 24,71 € Volldynamik, 34,78 € Teildynamik, 40,90 € bei 50 % fondsgebunden."
-            ),
-        )
+    upload_file = st.session_state.get("expert_upload_file_v23", None)
 
-    with st.sidebar.expander("9. Datenquelle (Ursprungsdatei oder Upload)", expanded=False):
-        upload_file = st.file_uploader(
-            "Eigene Kursdatei hochladen (optional)", type=["xlsx", "xls", "csv"],
-            help="Optionaler Upload einer eigenen historischen Kurszeitreihe (Spalten 'Date' und 'Open' oder erste zwei Spalten).",
+    if show_experts:
+        with st.sidebar.expander("5. Leibrente: Dynamik, Garantiezeit & Aktuarik", expanded=False):
+            leibrente_dyn_pct = _slider_mit_eingabe(
+                "Jährliche Steigerung der Leibrente (% p.a.)",
+                0.0, 5.0, float(exp["leibrente_dyn_pct"]), 0.1,
+                key="sb_lr_dyn",
+                exact_step=0.05, unit="%", fmt="%.2f",
+                help_text=(
+                    "Jährliche Erhöhung der laufenden Leibrente durch Überschussbeteiligung des Versicherers (wirkt auf jede Leibrente und Kombi-Rente). "
+                    "0,0 % = rein nominal garantiert (Kaufkraft sinkt real um die Inflation); 1,5 % = vorsichtige Teildynamik; 2,0 % = voller Kaufkrafterhalt bei 2 % Inflation."
+                ),
+            )
+            rentengarantie_j = _slider_mit_eingabe(
+                "Rentengarantiezeit für Todesfallschutz (Jahre)",
+                0, 25, int(exp["rentengarantie_j"]), 1,
+                key="sb_lr_garantie",
+                unit="J.",
+                help_text=(
+                    "Zeitraum ab Verrentungsbeginn, in dem die Rente bei frühem Tod an Hinterbliebene weitergezahlt wird (bei Schicht 3 einkommensteuerfrei). "
+                    "Danach endet die Zahlung und verrentetes Kapital geht an die Versichertengemeinschaft. Wird im Break-even- und Sterbetafel-Check als vererbbarer Restwert einbezogen."
+                ),
+            )
+            altersanpassung_rf = st.checkbox(
+                "Rentenfaktor bei späterer Verrentung aktuariell erhöhen (Kombi)",
+                value=bool(exp["altersanpassung_rf"]),
+                key="sb_altersanpassung_rf",
+                help=(
+                    "Wenn im Kombi-Modus z. B. erst mit 75 statt 67 verrentet wird, ist die statistische Restlebenserwartung kürzer – "
+                    "deshalb steigt der Rentenfaktor realistisch über das Verhältnis der versicherungsmathematischen Leibrenten-Barwertfaktoren."
+                ),
+            )
+            exp["leibrente_dyn_pct"] = float(leibrente_dyn_pct)
+            exp["rentengarantie_j"] = int(rentengarantie_j)
+            exp["altersanpassung_rf"] = bool(altersanpassung_rf)
+
+        with st.sidebar.expander("6. Produktkosten & Rentenfaktoren", expanded=False):
+            st.markdown("**Allgemeine ETF- und Depotkosten**")
+            ter_pct = _slider_mit_eingabe(
+                "Jährliche Fondskosten ETF – TER (%)", 0.0, 2.50, float(exp["ter_pct"]), 0.01, key="sb_ter",
+                exact_step=0.01, unit="%", fmt="%.2f",
+                help_text=(
+                    "Total Expense Ratio (laufende jährliche Produktkosten des MSCI-World-ETFs). "
+                    "Typisch für günstige Welt-ETFs sind 0,04 % bis 0,22 % p.a.; wird täglich direkt aus dem Fondsvermögen entnommen."
+                ),
+            )
+            av_geb_pct = _slider_mit_eingabe(
+                "Depotgebühr Altersvorsorgedepot (% p.a.)", 0.0, 2.00, float(exp["av_geb_pct"]), 0.05, key="sb_av_geb",
+                exact_step=0.01, unit="%", fmt="%.2f",
+                help_text=(
+                    "Laufende jährliche Verwaltungsgebühr des künftigen Altersvorsorgedepot-Anbieters auf das gesamte AV-Guthaben (gefördert + ungefördert). "
+                    "Entscheidender Hebel zwischen 'Altersvorsorgedepot komplett' und 'Hybrid'."
+                ),
+            )
+            av_rf = _slider_mit_eingabe(
+                "AV-Depot Rentenfaktor je 10.000 €", 10.0, 50.0, float(exp["av_rf"]), 0.5, key="sb_av_rf",
+                exact_step=0.1, unit="Euro", fmt="%.1f",
+                help_text=(
+                    "Monatliche Brutto-Leibrente je 10.000 Euro Vertragsguthaben bei Verrentung zu Rentenbeginn. "
+                    "Wirkt im Leibrenten- und Kombi-Modus sowie in den Vergleichstabellen."
+                ),
+            )
+            etf_geb_pct = _slider_mit_eingabe(
+                "Depotgebühr freies ETF-Depot (% p.a.)", 0.0, 1.50, float(exp["etf_geb_pct"]), 0.05, key="sb_etf_geb",
+                exact_step=0.01, unit="%", fmt="%.2f",
+                help_text="Laufende jährliche Verwahrentgelte des Wertpapierdepots (bei Direktbrokern/Neobrokern regulär 0,00 %; bei Filialbanken teils 0,10–0,40 %).",
+            )
+            etf_ord_pct = _slider_mit_eingabe(
+                "Ordergebühr freies ETF-Depot (%)", 0.0, 5.00, float(exp["etf_ord_pct"]), 0.10, key="sb_etf_ord",
+                exact_step=0.01, unit="%", fmt="%.2f",
+                help_text="Prozentualer Kaufaufschlag pro Sparplanausführung oder Rebalancing-Kauf im freien ETF-Depot (bei kostenlosen ETF-Sparplänen 0,00 %).",
+            )
+            st.markdown("---")
+            st.markdown("**Schicht 3 Nettopolice**")
+            s3_n_gamma_pct = _slider_mit_eingabe(
+                "Nettopolice Guthabenkosten Gamma (% p.a.)", 0.0, 2.00, float(exp["s3_n_gamma_pct"]), 0.05, key="sb_s3_n_gamma",
+                exact_step=0.01, unit="%", fmt="%.2f",
+                help_text=(
+                    "Laufende prozentuale Verwaltungskosten des Versicherers auf das gesamte Vertragsguthaben (zusätzlich zur ETF-TER). "
+                    "Gute Honorartarife liegen bei 0,10–0,30 % p.a.; ab ca. 0,45 % ist der Steuervorteil gegenüber einem kostenlosen ETF-Depot oft aufgebraucht."
+                ),
+            )
+            s3_n_stueck = _slider_mit_eingabe(
+                "Nettopolice Stückkosten (€/Jahr)", 0, 300, int(exp["s3_n_stueck"]), 6, key="sb_s3_n_stueck",
+                exact_step=1, unit="Euro",
+                help_text=(
+                    "Jährliche fixe Vertragsgebühr der Nettopolice (typisch 24–48 Euro/Jahr). "
+                    "Wirkt besonders bei kleineren Sparraten prozentual stark, fällt bei großen Guthaben kaum noch ins Gewicht."
+                ),
+            )
+            s3_n_rf = _slider_mit_eingabe(
+                "Nettopolice Rentenfaktor je 10.000 €", 10.0, 50.0, float(exp["s3_n_rf"]), 0.5, key="sb_s3_n_rf",
+                exact_step=0.1, unit="Euro", fmt="%.1f",
+                help_text="Garantierter bzw. kalkulatorischer Rentenfaktor der Nettopolice (monatliche Brutto-Leibrente je 10.000 Euro Guthaben; wird nach günstigem Ertragsanteil besteuert).",
+            )
+            st.markdown("---")
+            st.markdown("**HARF22 Bruttopolice (HDI CleverInvest – Hauptversicherung)**")
+            s3_b_alpha_pct = _slider_mit_eingabe(
+                "HARF22 Abschlusskosten Alpha (%)", 0.0, 8.0, float(exp["s3_b_alpha_pct"]), 0.10, key="sb_s3_b_alpha",
+                exact_step=0.05, unit="%", fmt="%.2f",
+                help_text=(
+                    "Abschluss- und Vertriebskosten bezogen auf die gesamte vereinbarte Beitragssumme (§ 4 DeckRV, HDI CleverInvest: 2,50 %). "
+                    "Werden über die ersten Vertragsjahre (Zillmerung) direkt vom Beitrag abgezogen und bremsen den frühen Zinseszins."
+                ),
+            )
+            s3_b_alpha_m = _slider_mit_eingabe(
+                "HARF22 Verteilung Alpha (Monate)", 12, 120, int(exp["s3_b_alpha_m"]), 12, key="sb_s3_b_alpha_m",
+                exact_step=1, unit="M.",
+                help_text="Zeitraum in Monaten, über den die Abschlusskosten (Alpha) gleichmäßig verteilt werden (gesetzlicher Standard in Deutschland: 60 Monate = 5 Jahre).",
+            )
+            s3_b_alpha_dyn = st.checkbox(
+                "HARF22 Abschlusskosten auf jährliche Beitragsdynamik erheben",
+                value=bool(exp["s3_b_alpha_dyn"]),
+                key="sb_s3_b_alpha_dyn",
+                help=(
+                    "Laut HDI-Vertrag löst jede jährliche Dynamik-Erhöhung der Sparrate eine neue Abschlusskosten-Tranche auf die erhöhte Restbeitragssumme aus "
+                    "(jeweils verteilt über bis zu 60 Monate)."
+                ),
+            )
+            s3_b_beta_pct = _slider_mit_eingabe(
+                "HARF22 laufende Beitragskosten Beta (%)", 0.0, 20.0, float(exp["s3_b_beta_pct"]), 0.10, key="sb_s3_b_beta",
+                exact_step=0.05, unit="%", fmt="%.2f",
+                help_text=(
+                    "Prozentuale Verwaltungskosten, die dauerhaft von jeder einzelnen monatlichen Einzahlung abgezogen werden "
+                    "(HDI CleverInvest Hauptversicherung: ca. 10,99 % p.a. bzw. 126,55 Euro/Jahr bei 95,94 Euro/Monat inkl. Stückkosten)."
+                ),
+            )
+            s3_b_stueck = _slider_mit_eingabe(
+                "HARF22 separate Stückkosten (€/Jahr)", 0, 300, int(exp["s3_b_stueck"]), 6, key="sb_s3_b_stueck",
+                exact_step=1, unit="Euro",
+                help_text=(
+                    "Zusätzliche jährliche Fixgebühr in Euro. Bei HDI bereits in den laufenden Beitragskosten (Beta) enthalten, daher standardmäßig 0 Euro. "
+                    "Für ein Split-Modell (z. B. 8,0 % Beta + 36 Euro Stückkosten) frei einstellbar."
+                ),
+            )
+            s3_b_gamma_pct = _slider_mit_eingabe(
+                "HARF22 Guthabenkosten Anspar Gamma (%)", 0.0, 2.0, float(exp["s3_b_gamma_pct"]), 0.002, key="sb_s3_b_gamma",
+                exact_step=0.001, unit="%", fmt="%.3f",
+                help_text=(
+                    "Laufende prozentuale Verwaltungskosten auf das Vertragsguthaben während der Ansparphase "
+                    "(HDI CleverInvest: monatlich 0,013 % des Fondsguthabens = 0,156 % p.a.)."
+                ),
+            )
+            s3_b_gamma_aus_pct = _slider_mit_eingabe(
+                "HARF22 Guthabenkosten Auszahl Gamma (%)", 0.0, 2.0, float(exp["s3_b_gamma_aus_pct"]), 0.010, key="sb_s3_b_gamma_aus",
+                exact_step=0.001, unit="%", fmt="%.3f",
+                help_text=(
+                    "Laufende Guthabenkosten während der Auszahlphase. Bei HDI enden die 0,013 %/Monat regulär zum Rentenbeginn (0,000 %); "
+                    "bei verschobenem Rentenbeginn im Entnahmeplan kann hier z. B. 0,156 % eingestellt werden."
+                ),
+            )
+            s3_b_auszahl_pct = _slider_mit_eingabe(
+                "HARF22 Kosten ab Rentenbeginn (%)", 0.0, 6.0, float(exp["s3_b_auszahl_pct"]), 0.25, key="sb_s3_b_auszahl",
+                exact_step=0.05, unit="%", fmt="%.2f",
+                help_text=(
+                    "Verwaltungskosten auf laufende Auszahlungen ab Rentenbeginn (HDI CleverInvest: 1,50 % der laufenden Rentenzahlung; "
+                    "im garantierten Rentenfaktor für die Leibrente bereits eingerechnet)."
+                ),
+            )
+            s3_b_ter_override = st.checkbox(
+                "HARF22 abweichende Fondskosten (TER) verwenden",
+                value=bool(exp["s3_b_ter_override"]),
+                key="sb_s3_b_ter_override",
+                help=(
+                    "Standardmäßig nutzen alle 5 Strategien denselben ETF-TER für einen fairen Produktvergleich. "
+                    "Aktivieren, um gezielt den Amundi Prime Global (0,04 % TER laut HDI-Angebot) oder teure aktive Fonds (1,5–2,5 %) zu testen."
+                ),
+            )
+            s3_b_ter_pct = _slider_mit_eingabe(
+                "HARF22 eigene Fondskosten TER (%)", 0.0, 3.00, float(exp["s3_b_ter_pct"]), 0.01, key="sb_s3_b_ter",
+                exact_step=0.01, unit="%", fmt="%.2f", disabled=not s3_b_ter_override,
+                help_text="Abweichende jährliche Fondskosten (TER) ausschließlich für den ETF/Fonds innerhalb der HARF22 Bruttopolice.",
+            )
+            s3_b_rf = _slider_mit_eingabe(
+                "HARF22 Rentenfaktor je 10.000 €", 10.0, 50.0, float(exp["s3_b_rf"]), 0.5, key="sb_s3_b_rf",
+                exact_step=0.1, unit="Euro", fmt="%.1f",
+                help_text=(
+                    "Garantierter Rentenfaktor laut HDI-Angebot (Alter 67): 21,00 Euro bei 100 % Sicherungsvermögen (bei 50 % Rentenbezugsfonds: 10,50 Euro). "
+                    "Nicht garantierte Überschuss-Faktoren (Deklaration 2022): 24,71 € Volldynamik, 34,78 € Teildynamik, 40,90 € bei 50 % fondsgebunden."
+                ),
+            )
+            exp.update({
+                "ter_pct": float(ter_pct), "av_geb_pct": float(av_geb_pct), "av_rf": float(av_rf),
+                "etf_geb_pct": float(etf_geb_pct), "etf_ord_pct": float(etf_ord_pct),
+                "s3_n_gamma_pct": float(s3_n_gamma_pct), "s3_n_stueck": int(s3_n_stueck), "s3_n_rf": float(s3_n_rf),
+                "s3_b_alpha_pct": float(s3_b_alpha_pct), "s3_b_alpha_m": int(s3_b_alpha_m),
+                "s3_b_alpha_dyn": bool(s3_b_alpha_dyn), "s3_b_beta_pct": float(s3_b_beta_pct),
+                "s3_b_stueck": int(s3_b_stueck), "s3_b_gamma_pct": float(s3_b_gamma_pct),
+                "s3_b_gamma_aus_pct": float(s3_b_gamma_aus_pct), "s3_b_auszahl_pct": float(s3_b_auszahl_pct),
+                "s3_b_ter_override": bool(s3_b_ter_override), "s3_b_ter_pct": float(s3_b_ter_pct), "s3_b_rf": float(s3_b_rf),
+            })
+
+        with st.sidebar.expander("7. Makro, Inflation, Dynamik & Steuerreform", expanded=False):
+            inflation_pct = _slider_mit_eingabe(
+                "Ziel-Inflation pro Jahr (%)", 0.0, 8.0, float(exp["inflation_pct"]), 0.1, key="sb_inflation",
+                exact_step=0.05, unit="%", fmt="%.2f",
+                help_text=(
+                    "Langfristige mittlere Preissteigerungsrate (EZB-Ziel: 2,0 %). "
+                    "Bestimmt den Kaufkraftverlust zwischen Nominal- und Realwerten sowie den Ankerpunkt für dynamische Inflationszyklen."
+                ),
+            )
+            dyn_spar_pct = _slider_mit_eingabe(
+                "Dynamik der Sparrate pro Jahr (%)", 0.0, 8.0, float(exp["dyn_spar_pct"]), 0.1, key="sb_dyn_spar",
+                exact_step=0.05, unit="%", fmt="%.2f",
+                help_text=(
+                    "Jährliche prozentuale Erhöhung der monatlichen Einzahlung. "
+                    "Gleich der Inflation (2,0 %) = konstante reale Sparanstrengung; 0 % = nominal gleichbleibende Sparrate (real sinkend). "
+                    "Hinweis: Bei der HARF22 löst jede Dynamik-Stufe ggf. neue Abschlusskosten aus."
+                ),
+            )
+            dyn_entn_pct = _slider_mit_eingabe(
+                "Dynamik der Entnahme pro Jahr (%)", 0.0, 8.0, float(exp["dyn_entn_pct"]), 0.1, key="sb_dyn_entn",
+                exact_step=0.05, unit="%", fmt="%.2f",
+                help_text=(
+                    "Jährliche Steigerung der nominalen Netto-Auszahlung im Entnahmeplan. "
+                    "Gleich der Inflation (2,0 %) sichert eine real gleichbleibende Kaufkraft während der gesamten Rentenphase."
+                ),
+            )
+            dyn_foerd_pct = _slider_mit_eingabe(
+                "Dynamik der Fördergrenze pro Jahr (%)", 0.0, 6.0, float(exp["dyn_foerd_pct"]), 0.1, key="sb_dyn_foerd",
+                exact_step=0.05, unit="%", fmt="%.2f",
+                help_text=(
+                    "Jährliche Anpassung der staatlichen Fördergrenze im Altersvorsorgedepot (Startwert: 150 Euro/Monat Eigenbeitrag + 45 Euro/Monat Grundzulage + ggf. Kinderzulage). "
+                    "0,0 % = konservativ ohne politische Erhöhung (kalte Progression); 2,0 % = voller Inflationsausgleich."
+                ),
+            )
+            basiszins_pct = _slider_mit_eingabe(
+                "Ziel-Basiszins Vorabpauschale (%)", 0.0, 8.0, float(exp["basiszins_pct"]), 0.1, key="sb_basiszins",
+                exact_step=0.05, unit="%", fmt="%.2f",
+                help_text=(
+                    "Jährlicher BMF-Basiszins nach § 18 InvStG zur Berechnung der Vorabpauschale auf thesaurierende ETFs im freien Depot "
+                    "(Basisertrag = 70 % × Basiszins × Jahresanfangswert, gedeckelt auf Jahresgewinn). Höhere Zinsen erhöhen die Vorabpauschale und stärken steuerfreie Mäntel."
+                ),
+            )
+            st.markdown("---")
+            dyn_makro_aktiv = st.checkbox(
+                "Dynamische Zins-, Inflations- und Dividendenzyklen",
+                value=bool(exp["dyn_makro_aktiv"]),
+                key="sb_dyn_makro",
+                help=(
+                    "Lässt Inflation, Tagesgeldzins, Vorabpauschalen-Basiszins und Dividendenrendite realistisch in mehrjährigen Zyklen um deine Zielwerte schwanken (AR(1)-Prozess), "
+                    "statt über Jahrzehnte konstante Sätze anzunehmen."
+                ),
+            )
+            st.markdown("---")
+            reform_aktiv = st.checkbox(
+                "Künftige Steuerreform simulieren (Stresstest)",
+                value=bool(exp["reform_aktiv"]),
+                key="sb_reform_aktiv",
+                help=(
+                    "Aktiviert einen politischen Stresstest: Ab dem gewählten Simulationsjahr steigen Abgeltungssteuer und/oder Einkommensteuer dauerhaft an. "
+                    "Zeigt, welche Produktklasse besonders anfällig für künftige Steuererhöhungen ist."
+                ),
+            )
+            reform_ab_jahr = _slider_mit_eingabe(
+                "Steuerreform greift ab Simulationsjahr", 1, 75, int(exp["reform_ab_jahr"]), 1, key="sb_reform_jahr",
+                unit="Jahr", disabled=not reform_aktiv,
+                help_text="Simulationsjahr (ab Sparbeginn), ab dem die erhöhten Steuersätze des Stresstests wirksam werden.",
+            )
+            reform_abg_pct = _slider_mit_eingabe(
+                "Neue Abgeltungssteuer ab Reformjahr (%)", 20.0, 45.0, float(exp["reform_abg_pct"]), 0.5, key="sb_reform_abg",
+                exact_step=0.1, unit="%", fmt="%.1f", disabled=not reform_aktiv,
+                help_text="Neuer Kapitalertragsteuersatz (inkl. Soli) im freien ETF-Depot ab dem Reformjahr – betrifft Vorabpauschale, Zinsen und spätere ETF-Verkäufe.",
+            )
+            reform_est_zuschlag_pct = _slider_mit_eingabe(
+                "Einkommensteuer-Zuschlag ab Reformjahr (%-Pkt.)", 0.0, 12.0, float(exp["reform_est_zuschlag_pct"]), 0.5, key="sb_reform_est_zuschlag",
+                exact_step=0.1, unit="%-Pkt.", fmt="%.1f", disabled=not reform_aktiv,
+                help_text="Pauschaler Aufschlag in Prozentpunkten auf den persönlichen Einkommensteuersatz im Ruhestand ab dem Reformjahr.",
+            )
+            exp.update({
+                "inflation_pct": float(inflation_pct), "dyn_spar_pct": float(dyn_spar_pct),
+                "dyn_entn_pct": float(dyn_entn_pct), "dyn_foerd_pct": float(dyn_foerd_pct),
+                "basiszins_pct": float(basiszins_pct), "dyn_makro_aktiv": bool(dyn_makro_aktiv),
+                "reform_aktiv": bool(reform_aktiv), "reform_ab_jahr": int(reform_ab_jahr),
+                "reform_abg_pct": float(reform_abg_pct), "reform_est_zuschlag_pct": float(reform_est_zuschlag_pct),
+            })
+
+        with st.sidebar.expander("8. Block-Bootstrap: Marktsimulation-Kalibrierung", expanded=False):
+            st.caption("Feineinstellung der kapitalmarktrealistischen Marktsimulation (Reiter 3 & Sparratenrechner).")
+            boot_n_pfade = _slider_mit_eingabe(
+                "Anzahl der Bootstrap-Pfade", 50, 1000, int(exp["boot_n_pfade"]), 25, key="sb_boot_n_pfade",
+                exact_step=10, unit="Pfade",
+                help_text=(
+                    "Anzahl der simulierten Zukunftsszenarien im Block-Bootstrap. "
+                    "150–250 Pfade bieten ein sehr gutes Gleichgewicht aus Rechenzeit und stabilen Perzentilen; 500–1.000 Pfade glätten Extremwerte noch feiner."
+                ),
+            )
+            boot_stationaer = st.checkbox(
+                "Stationärer zirkulärer Block-Bootstrap (Politis & Romano)",
+                value=bool(exp["boot_stationaer"]),
+                key="sb_boot_stationaer",
+                help=(
+                    "Zieht zusammenhängende historische Kursblöcke mit geometrisch zufälliger Länge und zirkulärem Übergang. "
+                    "Vorteil gegenüber starren Blöcken: kein Randverzerrungs-Bias (Edge-Bias) und keine künstlichen Schnittnähte alle 36 Monate."
+                ),
+            )
+            boot_regime_kopplung = st.checkbox(
+                "Volatilitäts-Regime-Kopplung an Blocknähten",
+                value=bool(exp["boot_regime_kopplung"]),
+                key="sb_boot_regime",
+                help=(
+                    "Prüft am Ende jedes gezogenen Blocks, ob der Markt in einer Hochvolatilitäts-Phase (oberstes 25-%-Quartil) war, "
+                    "und wählt den Folgeblock mit realistischer Übergangswahrscheinlichkeit (40 % Stress-Fortsetzung / 20 % Ruhe-zu-Stress -> exakt 25 % historische Krisenquote)."
+                ),
+            )
+            boot_block_m = _slider_mit_eingabe(
+                "Mittlere Blocklänge (Monate)", 6, 120, int(exp["boot_block_m"]), 6, key="sb_boot_block_m",
+                exact_step=1, unit="M.",
+                help_text=(
+                    "Durchschnittliche Länge der zusammenhängend übernommenen historischen MSCI-World-Abschnitte. "
+                    "24–48 Monate bewahren realistische Bärenmärkte und Erholungsphasen; sehr kurze Blöcke unterschätzen Crash-Längen."
+                ),
+            )
+            boot_drift_daempfung_pct = _slider_mit_eingabe(
+                "Langfristige Rendite-Dämpfung (%-Pkt. p.a.)", 0.0, 5.0, float(exp["boot_drift_daempfung_pct"]), 0.25, key="sb_boot_drift_daempf",
+                exact_step=0.05, unit="%-Pkt.", fmt="%.2f",
+                help_text=(
+                    "Zieht dauerhaft diesen Abschlag von der historischen Durchschnittsrendite (1972–2023) ab. "
+                    "Standard 1,00 %-Pkt. entfernt den einmaligen Zinsrückgangs-Rückenwind der Vergangenheit und kalibriert den Median auf realistische ~5,5–6,0 % p.a. real."
+                ),
+            )
+            boot_startbew_pct = _slider_mit_eingabe(
+                "Startbewertungs-Normalisierung erste 10 J. (%-Pkt.)", 0.0, 4.0, float(exp["boot_startbew_pct"]), 0.25, key="sb_boot_startbew",
+                exact_step=0.05, unit="%-Pkt.", fmt="%.2f",
+                help_text=(
+                    "Moderater CAPE-/Bewertungseffekt für die ersten 10 Jahre bei erhöhter Startbewertung: "
+                    "Die erwartete Rendite wird im 1. Jahr um diesen Wert gedämpft und klingt bis Jahr 10 linear auf 0 ab (Standard 0,50 %-Pkt.)."
+                ),
+            )
+            boot_drift_unsich_pct = _slider_mit_eingabe(
+                "Langfristige Rendite-Unsicherheit je Pfad (%-Pkt.)", 0.0, 3.0, float(exp["boot_drift_unsich_pct"]), 0.25, key="sb_boot_drift_unsich",
+                exact_step=0.05, unit="%-Pkt.", fmt="%.2f",
+                help_text=(
+                    "Geschichtete Bayesianische Parameter-Unsicherheit (Standardabweichung je Pfad): "
+                    "Jeder Pfad erhält einen eigenen langfristigen Trend-Offset, sodass echte strukturelle Boom- oder Schwäche-Dekaden abgebildet werden, ohne den Median zufällig zu verzerren."
+                ),
+            )
+            boot_mean_reversion = st.checkbox(
+                "Ausgewogener Bewertungskorridor (Blasen-Bremse)",
+                value=bool(exp["boot_mean_reversion"]),
+                key="sb_boot_mr",
+                help=(
+                    "Dämpft extreme mehrjährige Übertreibungen oberhalb von +35 % Log-Abweichung zum Pfad-Trend sanft ab, "
+                    "lässt tiefe Krisen und verlorene Jahrzehnte aber realistisch bestehen."
+                ),
+            )
+            boot_fx_aktiv = st.checkbox(
+                "USD/EUR-Wechselkursrisiko simulieren (Euro-Anleger)",
+                value=bool(exp["boot_fx_aktiv"]),
+                key="sb_boot_fx_aktiv",
+                help=(
+                    "Ergänzt realistische Währungsschwankungen für Euro-Anleger als mittelwert-rückkehrenden Ornstein-Uhlenbeck-Prozess "
+                    "(Halbwertszeit ca. 6 Jahre, leichte Safe-Haven-Korrelation in Krisen)."
+                ),
+            )
+            boot_fx_vola_pct = _slider_mit_eingabe(
+                "Effektive Währungs-Volatilität im MSCI World (% p.a.)", 0.0, 20.0, float(exp["boot_fx_vola_pct"]), 0.5, key="sb_boot_fx_vola",
+                exact_step=0.1, unit="%", fmt="%.1f", disabled=not boot_fx_aktiv,
+                help_text=(
+                    "Effektive jährliche Wechselkursschwankung für einen Euro-Anleger im MSCI World (~68–72 % USD-Gewicht → 6,0 % p.a. realistisch)."
+                ),
+            )
+            boot_makro_kopplung = st.checkbox(
+                "Aktien-Inflations-Zins-Kopplung (Stagflations-Realismus)",
+                value=bool(exp["boot_makro_kopplung"]),
+                key="sb_boot_makro_kopp",
+                help=(
+                    "Verknüpft schwache Börsenjahre leicht negativ mit Inflationsschocks und lässt Notenbank-/Tagesgeldzinsen auf Inflation und Rezession reagieren "
+                    "(wirkt bei aktivierten dynamischen Makro-Zyklen unter Punkt 7)."
+                ),
+            )
+            stress_opts = [
+                "Kein künstlicher Schock",
+                "-30 % Crash im 1. Rentenjahr",
+                "Verlorenes Jahrzehnt ab Rentenbeginn",
+            ]
+            stress_idx = stress_opts.index(exp["boot_stresstest"]) if exp["boot_stresstest"] in stress_opts else 0
+            boot_stresstest = st.selectbox(
+                "Optionaler Rentenstart-Stresstest (Sequence-of-Returns)",
+                stress_opts,
+                index=stress_idx,
+                key="sb_boot_stresstest",
+                help=(
+                    "Legt auf ALLE Bootstrap-Pfade einen gezielten Börsen-Schock exakt zum Renteneintritt (Sequence-of-Returns-Risiko). "
+                    "Ideal, um die Robustheit von Gleitpfad, Entnahmehöhe und Leibrente im Ernstfall zu prüfen."
+                ),
+            )
+            boot_seed = st.number_input(
+                "Zufalls-Seed für Reproduzierbarkeit", value=int(exp["boot_seed"]), step=1,
+                key="sb_boot_seed",
+                help="Startwert für den Zufallsgenerator der Bootstrap-Pfade. Gleicher Seed = exakt reproduzierbare Ergebnisse; anderer Seed = neue zufällige Pfadstichprobe.",
+            )
+            exp.update({
+                "boot_n_pfade": int(boot_n_pfade), "boot_stationaer": bool(boot_stationaer),
+                "boot_regime_kopplung": bool(boot_regime_kopplung), "boot_block_m": int(boot_block_m),
+                "boot_drift_daempfung_pct": float(boot_drift_daempfung_pct), "boot_startbew_pct": float(boot_startbew_pct),
+                "boot_drift_unsich_pct": float(boot_drift_unsich_pct), "boot_mean_reversion": bool(boot_mean_reversion),
+                "boot_fx_aktiv": bool(boot_fx_aktiv), "boot_fx_vola_pct": float(boot_fx_vola_pct),
+                "boot_makro_kopplung": bool(boot_makro_kopplung), "boot_stresstest": str(boot_stresstest),
+                "boot_seed": int(boot_seed),
+            })
+
+        with st.sidebar.expander("9. Datenquelle (Excel / CSV-Upload)", expanded=False):
+            new_up = st.file_uploader(
+                "Eigene Kursdatei hochladen (optional)", type=["xlsx", "xls", "csv"],
+                key="sb_upload_file",
+                help="Optionaler Upload einer eigenen historischen Kurszeitreihe (Spalten 'Date' und 'Open' oder erste zwei Spalten).",
+            )
+            if new_up is not None:
+                upload_file = new_up
+                st.session_state["expert_upload_file_v23"] = new_up
+            excel_pfad = st.text_input(
+                "Dateipfad im Projektordner", value=str(exp["excel_pfad"]),
+                key="sb_excel_pfad",
+                help="Pfad zur standardmäßigen MSCI-World-Excel- oder CSV-Datei, falls oben kein eigener Upload erfolgt.",
+            )
+            sheet_name = st.text_input(
+                "Tabellenblatt", value=str(exp["sheet_name"]),
+                key="sb_sheet_name",
+                help="Name des Excel-Tabellenblatts mit den Kursdaten (wird bei CSV-Dateien automatisch ignoriert).",
+            )
+            skalierung = st.number_input(
+                "Skalierungsfaktor der Rohdaten", value=float(exp["skalierung"]), format="%.1f",
+                key="sb_skalierung",
+                help="Divisor für Rohwerte der Kursdatei (Standard 1.000.000 für die hinterlegte MSCI-World-Excel-Datei; bei unskalierten Kursen auf 1,0 setzen).",
+            )
+            bereinige_spikes = st.checkbox(
+                "Eintages-Datenfehler (03.04.2001) glätten",
+                value=bool(exp["bereinige_spikes"]),
+                key="sb_bereinige_spikes",
+                help="Erkennt und interpoliert offensichtliche Eintages-Kursfehler (> 11 % Sprung mit sofortiger vollständiger Gegenbewegung am Folgetag).",
+            )
+            dividenden_pct = _slider_mit_eingabe(
+                "Basis-Dividendenrendite MSCI World (%)", 0.0, 6.0, float(exp["dividenden_pct"]), 0.1, key="sb_dividenden",
+                exact_step=0.05, unit="%", fmt="%.2f",
+                help_text=(
+                    "Aufschlag auf den reinen MSCI-World-Kursindex zur Abbildung wiederangelegter Dividenden (Total-Return-Annäherung). "
+                    "Langfristiger historischer Durchschnitt des MSCI World liegt bei rund 1,8–2,2 % p.a."
+                ),
+            )
+            exp.update({
+                "excel_pfad": str(excel_pfad), "sheet_name": str(sheet_name),
+                "skalierung": float(skalierung), "bereinige_spikes": bool(bereinige_spikes),
+                "dividenden_pct": float(dividenden_pct),
+            })
+    else:
+        # Ausgeblendet: alle Experten-Werte werden verlustfrei aus dem persistenten Store gelesen
+        leibrente_dyn_pct = float(exp["leibrente_dyn_pct"])
+        rentengarantie_j = int(exp["rentengarantie_j"])
+        altersanpassung_rf = bool(exp["altersanpassung_rf"])
+        ter_pct = float(exp["ter_pct"])
+        av_geb_pct = float(exp["av_geb_pct"])
+        av_rf = float(exp["av_rf"])
+        etf_geb_pct = float(exp["etf_geb_pct"])
+        etf_ord_pct = float(exp["etf_ord_pct"])
+        s3_n_gamma_pct = float(exp["s3_n_gamma_pct"])
+        s3_n_stueck = int(exp["s3_n_stueck"])
+        s3_n_rf = float(exp["s3_n_rf"])
+        s3_b_alpha_pct = float(exp["s3_b_alpha_pct"])
+        s3_b_alpha_m = int(exp["s3_b_alpha_m"])
+        s3_b_alpha_dyn = bool(exp["s3_b_alpha_dyn"])
+        s3_b_beta_pct = float(exp["s3_b_beta_pct"])
+        s3_b_stueck = int(exp["s3_b_stueck"])
+        s3_b_gamma_pct = float(exp["s3_b_gamma_pct"])
+        s3_b_gamma_aus_pct = float(exp["s3_b_gamma_aus_pct"])
+        s3_b_auszahl_pct = float(exp["s3_b_auszahl_pct"])
+        s3_b_ter_override = bool(exp["s3_b_ter_override"])
+        s3_b_ter_pct = float(exp["s3_b_ter_pct"])
+        s3_b_rf = float(exp["s3_b_rf"])
+        inflation_pct = float(exp["inflation_pct"])
+        dyn_spar_pct = float(exp["dyn_spar_pct"])
+        dyn_entn_pct = float(exp["dyn_entn_pct"])
+        dyn_foerd_pct = float(exp["dyn_foerd_pct"])
+        basiszins_pct = float(exp["basiszins_pct"])
+        dyn_makro_aktiv = bool(exp["dyn_makro_aktiv"])
+        reform_aktiv = bool(exp["reform_aktiv"])
+        reform_ab_jahr = int(exp["reform_ab_jahr"])
+        reform_abg_pct = float(exp["reform_abg_pct"])
+        reform_est_zuschlag_pct = float(exp["reform_est_zuschlag_pct"])
+        boot_n_pfade = int(exp["boot_n_pfade"])
+        boot_stationaer = bool(exp["boot_stationaer"])
+        boot_regime_kopplung = bool(exp["boot_regime_kopplung"])
+        boot_block_m = int(exp["boot_block_m"])
+        boot_drift_daempfung_pct = float(exp["boot_drift_daempfung_pct"])
+        boot_startbew_pct = float(exp["boot_startbew_pct"])
+        boot_drift_unsich_pct = float(exp["boot_drift_unsich_pct"])
+        boot_mean_reversion = bool(exp["boot_mean_reversion"])
+        boot_fx_aktiv = bool(exp["boot_fx_aktiv"])
+        boot_fx_vola_pct = float(exp["boot_fx_vola_pct"])
+        boot_makro_kopplung = bool(exp["boot_makro_kopplung"])
+        boot_stresstest = str(exp["boot_stresstest"])
+        boot_seed = int(exp["boot_seed"])
+        excel_pfad = str(exp["excel_pfad"])
+        sheet_name = str(exp["sheet_name"])
+        skalierung = float(exp["skalierung"])
+        bereinige_spikes = bool(exp["bereinige_spikes"])
+        dividenden_pct = float(exp["dividenden_pct"])
+
+        n_exp_changed = sum(
+            1 for k_e, v_def in expert_defaults.items()
+            if (abs(float(exp[k_e]) - float(v_def)) > 1e-9 if isinstance(v_def, float) else exp[k_e] != v_def)
         )
-        excel_pfad = st.text_input(
-            "Dateipfad im Projektordner", value=str(DEFAULT_EXCEL),
-            help="Pfad zur standardmäßigen MSCI-World-Excel- oder CSV-Datei, falls oben kein eigener Upload erfolgt.",
+        status_exp_txt = (
+            f"<b>{n_exp_changed} geänderte Expertenwerte aktiv</b>"
+            if n_exp_changed > 0
+            else "<b>Praxisnahe Standardwerte aktiv</b>"
         )
-        sheet_name = st.text_input(
-            "Tabellenblatt", value="Tabelle1",
-            help="Name des Excel-Tabellenblatts mit den Kursdaten (wird bei CSV-Dateien automatisch ignoriert).",
-        )
-        skalierung = st.number_input(
-            "Skalierungsfaktor der Rohdaten", value=1_000_000.0, format="%.1f",
-            help="Divisor für Rohwerte der Kursdatei (Standard 1.000.000 für die hinterlegte MSCI-World-Excel-Datei; bei unskalierten Kursen auf 1,0 setzen).",
-        )
-        bereinige_spikes = st.checkbox(
-            "Eintages-Datenfehler (03.04.2001) glätten", value=True,
-            help="Erkennt und interpoliert offensichtliche Eintages-Kursfehler (> 11 % Sprung mit sofortiger vollständiger Gegenbewegung am Folgetag).",
-        )
-        dividenden_pct = _slider_mit_eingabe(
-            "Basis-Dividendenrendite MSCI World (%)", 0.0, 6.0, 2.0, 0.1, key="sb_dividenden",
-            exact_step=0.05, unit="%", fmt="%.2f",
-            help_text=(
-                "Aufschlag auf den reinen MSCI-World-Kursindex zur Abbildung wiederangelegter Dividenden (Total-Return-Annäherung). "
-                "Langfristiger historischer Durchschnitt des MSCI World liegt bei rund 1,8–2,2 % p.a."
-            ),
+        st.sidebar.markdown(
+            f'<div class="sb-expert-hint">{status_exp_txt} · 5 Bereiche ausgeblendet '
+            f'(Leibrente-Aktuarik, Produktkosten, Makro/Reform, Bootstrap, Datenquelle).</div>',
+            unsafe_allow_html=True,
         )
 
     # --- SNAPSHOT DER SEITENLEISTEN-PARAMETER (AUTOMATISCH VS. MANUELL) ---
@@ -9972,15 +10264,15 @@ def main() -> None:
         "upload_sig": (upload_file.name, int(upload_file.size)) if upload_file is not None else None,
     }
 
-    if "applied_cfg_v22" not in st.session_state:
-        st.session_state["applied_cfg_v22"] = draft_cfg.copy()
+    if "applied_cfg_v23" not in st.session_state:
+        st.session_state["applied_cfg_v23"] = draft_cfg.copy()
 
     ist_manuell = update_mode.startswith("Manuell")
     if not ist_manuell:
-        st.session_state["applied_cfg_v22"] = draft_cfg.copy()
+        st.session_state["applied_cfg_v23"] = draft_cfg.copy()
         hat_offene_aenderungen = False
     else:
-        hat_offene_aenderungen = (draft_cfg != st.session_state["applied_cfg_v22"])
+        hat_offene_aenderungen = (draft_cfg != st.session_state["applied_cfg_v23"])
         with sb_apply_slot.container():
             if st.button(
                 "Änderungen übernehmen & neu berechnen",
@@ -9989,7 +10281,7 @@ def main() -> None:
                 use_container_width=True,
                 disabled=not hat_offene_aenderungen,
             ):
-                st.session_state["applied_cfg_v22"] = draft_cfg.copy()
+                st.session_state["applied_cfg_v23"] = draft_cfg.copy()
                 st.rerun()
             if hat_offene_aenderungen:
                 st.caption("Offene Parameter-Änderungen – klicke oben zum Aktualisieren.")
@@ -10002,10 +10294,10 @@ def main() -> None:
                 key="sb_apply_bottom",
                 use_container_width=True,
             ):
-                st.session_state["applied_cfg_v22"] = draft_cfg.copy()
+                st.session_state["applied_cfg_v23"] = draft_cfg.copy()
                 st.rerun()
 
-    cfg = st.session_state["applied_cfg_v22"]
+    cfg = st.session_state["applied_cfg_v23"]
 
     # Aktive (uebernommene) Simulationsvariablen aus cfg entpacken
     det_rendite_pct = cfg["det_rendite_pct"]
@@ -10261,7 +10553,7 @@ def main() -> None:
             quellen_name = Path(excel_pfad).name
     except Exception as exc:
         st.error(f"Fehler beim Laden der Kursdatei: {exc}")
-        st.info("Tipp: Lege die Excel-/CSV-Datei neben app.py ab oder lade sie links unter Punkt 8 hoch.")
+        st.info("Tipp: Lege die Excel-/CSV-Datei neben app.py ab oder lade sie links unter Experten-Parameter → Punkt 9 hoch.")
         st.stop()
 
     # --- KOPFBEREICH ---
@@ -10276,7 +10568,7 @@ def main() -> None:
             unsafe_allow_html=True,
         )
         if cm_2.button("Änderungen übernehmen", type="primary", key="main_apply_btn", use_container_width=True):
-            st.session_state["applied_cfg_v22"] = draft_cfg.copy()
+            st.session_state["applied_cfg_v23"] = draft_cfg.copy()
             st.rerun()
 
     c_head1, c_head2 = st.columns([2.4, 1.2])
@@ -10331,7 +10623,7 @@ def main() -> None:
         render_doc_table(
             ["Reiter", "Kernfrage, die dieser Reiter beantwortet", "Aufbau (einheitlich in Reitern 1–3)"],
             [
-                ("1. Deterministisch und Sensitivität", "Welches Produkt liegt bei fester Rendite (z. B. 7 % p.a.) vorn – und welche Stellschraube entscheidet?", "1. Überblick (Sparrate & Rente je Produkt + Gesamtbilanz) → 2. Produktvergleich (Kapitalstock, Steuern & Kosten) → 3. Einzelprodukt & Tornado."),
+                ("1. Deterministisch und Sensitivität", "Welches Produkt liegt bei fester Rendite vorn – und wie hängen Sparrate, Rente, Restvermögen & Laufzeiten zusammen?", "Gleichungs-Schnellrechner (1 oder 2 Zielgrößen) → 1. Überblick (Sparrate & Rente je Produkt + Gesamtbilanz) → 2. Produktvergleich → 3. Einzelprodukt & Tornado."),
                 ("2. Leibrente vs. Entnahmeplan", "Lohnt sich eine lebenslang garantierte Rente (oder Kombi ab 75 / Teil-Verrentung) gegenüber flexiblem Entsparen?", "1. Überblick bis Alter 105 (Sparrate & Leibrente je Produkt + Gesamtbilanz) → 2. Produktvergleich (Kapitalstock & kum. Auszahlungen) → 3. Einzelprodukt (Break-even & Teil-Verrentung)."),
                 ("3. Block-Bootstrap (Marktsimulation)", "Wie robust ist mein Plan über mein ganzes Lebensalter (z. B. 26 bis 100) inkl. Crash- und Langlebigkeitsrisiko?", "1. Überblick (Sparrate & Rente je Produkt P50/P10 + Gesamtbilanz) → 2. Produktvergleich (Kapitalstock, Schwankung & Pleiterisiko) → 3. Einzelprodukt (Zahlungsströme & Fan-Chart)."),
                 ("4. Sparraten- und Rentenrechner", "Wie viel muss ich monatlich sparen für meine Wunschrente – bzw. welche Rente ist bei meiner Sparrate sicher?", "Vorwärts-/Rückwärtsrechnung über Lebensalter inkl. Umschichtungsphase + Risiko-Nutzen-Check (Entnahmeplan vs. Leibrente)."),
@@ -10499,16 +10791,18 @@ def main() -> None:
 
             def _render_target_badge(col_obj: Any, var_key: str) -> None:
                 is_second = (sr_ist_2ziele and var_key == sr_z2)
-                tag_txt = (
-                    "Zielgröße 1 (X-Achse)"
+                lbl_txt = SCHNELLRECHNER_VARS[var_key]["kurz"]
+                pill_txt = (
+                    "Ziel 1 (X-Achse)"
                     if (sr_ist_2ziele and var_key == sr_z1)
-                    else ("Zielgröße 2 (wird aufgelöst)" if is_second else "Zielgröße (wird aufgelöst)")
+                    else ("Ziel 2 (aufgelöst)" if is_second else "Wird aufgelöst")
                 )
+                tag_txt = "ZIEL 1" if (sr_ist_2ziele and var_key == sr_z1) else ("ZIEL 2" if is_second else "ZIEL")
                 cls_extra = " sr-t2" if is_second else ""
                 col_obj.markdown(
-                    f'<div class="sr-target-box{cls_extra}">'
-                    f'<div class="sr-target-k">{tag_txt}</div>'
-                    f'<div class="sr-target-v">{SCHNELLRECHNER_VARS[var_key]["kurz"]}</div>'
+                    f'<div class="sr-target-wrap{cls_extra}">'
+                    f'<div class="sr-target-lbl">{lbl_txt}</div>'
+                    f'<div class="sr-target-pill"><span>{pill_txt}</span><span class="sr-target-tag">{tag_txt}</span></div>'
                     f'</div>',
                     unsafe_allow_html=True,
                 )
@@ -10770,14 +11064,11 @@ def main() -> None:
                 with st.expander(f"Trade-off-Tabelle aller 5 Produkte ({m1_2['kurz']} → {m2_2['kurz']}, {darstellung})", expanded=False):
                     st.dataframe(res_2["df_real"] if is_real else res_2["df_nom"], use_container_width=True, hide_index=True)
 
-        st.markdown(
-            f'<div class="info-panel"><b>Deterministisches Referenzmodell mit fester Verzinsung ({_fmt_num(det_rendite_pct, 2)} Prozent p.a., Alter {boot_start_alter} → {det_renten_alter_tab1} → {det_end_alter_tab1}):</b> '
-            f'Aktive Start-Sparrate: <b>{_fmt_eur(det_spar_tab1)} pro Monat (real)</b> · '
-            f'Ziel-Rente: <b>{_fmt_eur(det_rente_tab1)} pro Monat (real)</b> '
-            f'(entspricht bei im Mittel {_fmt_num(inflation_pct, 1)} Prozent Inflation nominal rund <b>{_fmt_eur(det_rente_tab1 * infl_start)}</b> zu '
-            f'Rentenbeginn und <b>{_fmt_eur(det_rente_tab1 * infl_ende)}</b> am Ende). '
-            f'<b>Auszahlungsform:</b> {ausz_txt} Alle Werte werden einheitlich in <b>{darstellung}</b> ausgewiesen.</div>',
-            unsafe_allow_html=True,
+        st.caption(
+            f"Deterministische Referenz ({_fmt_num(det_rendite_pct, 2)} % p.a., {darstellung}): "
+            f"Ziel-Rente {_fmt_eur(det_rente_tab1)}/M. real entspricht bei {_fmt_num(inflation_pct, 1)} % Inflation nominal "
+            f"rund {_fmt_eur(det_rente_tab1 * infl_start)}/M. zu Rentenbeginn (Alter {det_renten_alter_tab1}) und "
+            f"{_fmt_eur(det_rente_tab1 * infl_ende)}/M. am Ende (Alter {det_end_alter_tab1})."
         )
 
         # ---------------------------------------------------------------------
@@ -11278,7 +11569,7 @@ def main() -> None:
         with st.expander(f"Vertiefung: Teil-Verrentung (0 % bis 100 %) – Sockelrente vs. Nachlass für {lr_cmp_prod}", expanded=False):
             st.markdown(
                 _guide_html(
-                    f"<b>Warum es kein Alles-oder-Nichts sein muss:</b> Über die <b>Teil-Verrentungsquote</b> (links unter Punkt 2) "
+                    f"<b>Warum es kein Alles-oder-Nichts sein muss:</b> Über die <b>Teil-Verrentungsquote</b> (links unter Auszahlungsoptionen → Punkt 3) "
                     f"kannst du z. B. 50 % verrenten (feste lebenslange Sockelrente) und 50 % im ETF lassen (Rendite &amp; Nachlass). "
                     f"Beide Grafiken zeigen diesen Trade-off für <b>{lr_cmp_prod}</b> ({lr_mod_kurz})."
                 ),
@@ -11327,7 +11618,7 @@ def main() -> None:
             _step_html(
                 f"Block-Bootstrap von Alter {boot_start_alter} bis {boot_end_alter} ({det_anspar_j} J. Sparen + {det_entn_j} J. Rente)",
                 f"Kombiniert historische 3-Jahres-Börsenblöcke zu <b>{boot_n_pfade} realistischen Lebensverläufen</b> "
-                f"(inkl. konservativer Rendite-Dämpfung, Währungsschwankungen und Inflationszyklen – anpassbar links unter Punkt 3).<br>"
+                f"(inkl. konservativer Rendite-Dämpfung, Währungsschwankungen und Inflationszyklen – anpassbar links unter Experten-Parameter → Punkte 7–8).<br>"
                 f"<b>Auszahlungsform:</b> {ausz_txt}<br><b>Umschichtung vor Rente:</b> {plan_txt}",
             ),
             unsafe_allow_html=True,
@@ -11895,9 +12186,14 @@ def main() -> None:
             ["Modul", "Aktueller Status", "Wirkungsweise im Programmcode"],
             [
                 (
+                    "Gleichungs-Schnellrechner (1 oder 2 Zielgrößen)",
+                    "Aktiv (Reiter 1)",
+                    "Löst die deterministische Planungs-Gleichung aus Sparrate, Monatsrente, Ziel-Restvermögen, Anspardauer und Auszahlungsdauer wahlweise nach 1 Zielgröße (eindeutige Lösung für alle 5 Produkte, Standard-Referenz = bestes Produkt) oder nach 2 Zielgrößen (Trade-off-Kurve mit frei wählbarem Zielpunkt) auf und übernimmt das komplette Szenario per Klick für Reiter 1.",
+                ),
+                (
                     "Ewige Rente (Leibrente & Kombi-Verrentung)",
                     ausz_badge_txt,
-                    "Verrentbare Produkte (AV-Depot, Nettopolice, HARF22 sowie AV-Kern im Hybrid) können ab Rentenbeginn oder ab einem wählbaren späteren Zielalter (Kombi) vollständig oder anteilig (Teil-Verrentungsquote 0–100 %) lebenslang verrentet werden. Dabei greifen § 22 EStG (Ertragsanteil bis Alter 97), jährliche Rentendynamik, Rentengarantiezeit, aktuarielle Rentenfaktor-Anpassung sowie der eigene Hauptreiter Leibrente vs. Entnahmeplan und der Risiko-Nutzen-Rechner im Sparratenrechner.",
+                    "Verrentbare Produkte (AV-Depot, Nettopolice, HARF22 sowie AV-Kern im Hybrid) können ab Rentenbeginn oder ab einem wählbaren späteren Zielalter (Kombi) vollständig oder anteilig (Teil-Verrentungsquote 0–100 %, Punkt 3) lebenslang verrentet werden. Feineinstellungen zu Rentendynamik, Rentengarantiezeit und aktuarieller Rentenfaktor-Anpassung liegen im Expertenbereich (Punkt 5).",
                 ),
                 (
                     "Dynamische Zins-, Inflations- und Dividendenzyklen",
@@ -11915,12 +12211,12 @@ def main() -> None:
                     f"Simuliert eine künftige Anhebung der Abgeltungssteuer auf {reform_abg_pct:.1f} % sowie +{reform_est_zuschlag_pct:.1f} Prozentpunkte auf die Einkommensteuer.".replace(".", ","),
                 ),
                 (
-                    "Realistischer Block-Bootstrap (Methode B)",
+                    "Realistischer Block-Bootstrap (Reiter 3 & 4)",
                     ("Stationär" if boot_stationaer else "Fix-Block") + f", -{_fmt_num(boot_drift_daempfung_pct, 2)} % Drift (Start-CAPE -{_fmt_num(boot_startbew_pct, 2)} %) ±{_fmt_num(boot_drift_unsich_pct, 2)} %",
-                    "Zirkulärer stationärer Block-Bootstrap nach Politis & Romano (1994) mit Volatilitäts-Regime-Kopplung an Blocknähten (40/20 stationär), geschichteter Bayesianischer Drift-Unsicherheit, 10-Jahres-Startbewertungs-Normalisierung, ausgewogenem Bewertungskorridor und optionalem Rentenstart-Stresstest.",
+                    "Zirkulärer stationärer Block-Bootstrap nach Politis & Romano (1994) mit Volatilitäts-Regime-Kopplung an Blocknähten (40/20 stationär), geschichteter Bayesianischer Drift-Unsicherheit, 10-Jahres-Startbewertungs-Normalisierung, ausgewogenem Bewertungskorridor und optionalem Rentenstart-Stresstest (Experten-Parameter → Punkt 8).",
                 ),
                 (
-                    "USD/EUR-Wechselkursrisiko & Makro-Kopplung (Methode B)",
+                    "USD/EUR-Wechselkursrisiko & Makro-Kopplung (Block-Bootstrap)",
                     f"FX {'Aktiv (' + _fmt_num(boot_fx_vola_pct, 1) + ' %)' if boot_fx_aktiv else 'Aus'} | Kopplung {'Aktiv' if boot_makro_kopplung else 'Aus'}",
                     "Simuliert effektive Währungsschwankungen im MSCI World (~70 % USD-Gewicht -> Standard 6,0 % p.a.) über einen mittelwert-rückkehrenden Ornstein-Uhlenbeck-Prozess und koppelt schlechte Börsenjahre an Inflations- und Zinszyklen.",
                 ),
@@ -11933,7 +12229,8 @@ def main() -> None:
             ["Bereich", "Verbleibende Vereinfachung"],
             [
                 ("Währungsrisiko zwischen US-Dollar und Euro", "Im Block-Bootstrap optional über einen realistischen EUR/USD-Prozess modelliert (Effektiv-Vola ~6 % im MSCI World)."),
-                ("Temporär pausierte rollierende Fenster (Methode A)", "Da die historische Zeitreihe (ca. 51 Jahre) zu kurz für volle Lebensverläufe (z. B. Alter 26 bis 100 = 74 Jahre) ist, wurde die separate rollierende Fenster-Ansicht temporär ausgeblendet, damit alle Grafiken einheitlich das Lebensalter abbilden."),
+                ("Deterministischer Schnellrechner vs. Börsenschwankungen", "Der Gleichungs-Schnellrechner auf Reiter 1 arbeitet mit konstanter Jahresrendite (ohne Crash-Reihenfolge). Für die robuste Prüfung unter Börsenschwankungen und Langlebigkeitsrisiko dient der Block-Bootstrap-Sparratenrechner auf Reiter 4."),
+                ("Keine separate rollierende Fenster-Ansicht", "Da die historische MSCI-World-Zeitreihe (ca. 51 Jahre) kürzer ist als volle Lebensverläufe (z. B. Alter 26 bis 100 = 74 Jahre), erfolgt die historische Marktsimulation durchgängig über den Block-Bootstrap mit einheitlichen Lebensalter-Achsen."),
                 ("Kohorten-Überlebenskurve statt Individual-Risiko", "Für den Break-even- und Erwartungsnutzen-Vergleich (Reiter 'Leibrente vs. Entnahmeplan') sowie die aktuarielle Rentenfaktor-Anpassung nutzt das Modell eine stilisierte Unisex-Überlebenskurve (angelehnt an Destatis/DAV-Kohorte ~2000); gesundheitliche Individualrisiken sind nicht abgebildet."),
                 ("Vereinfachte gesetzliche Rente", "Sonstiges Alterseinkommen dient nur zur korrekten Einordnung in den Einkommensteuertarif (§ 32a EStG), wird aber nicht als separate Auszahlungsquelle im Kapitalstock geführt."),
                 ("Einzelnes ETF-Wertpapier ohne Teildepot-Trick", "Im freien ETF-Depot wird strikt First-In, First-Out auf einem einzigen Fonds gerechnet; reale steuerliche Optimierungen über mehrere ETFs sind nicht modelliert."),
