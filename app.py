@@ -20,7 +20,7 @@ import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_EXCEL = BASE_DIR / "msci_world_timeseries.xlsx"
-CACHE_VERSION = "v20_klarheit_komplexitaet_reduziert"
+CACHE_VERSION = "v21_einheitlich_alter_scatter_ohne_methode_a"
 
 # Gesetzliche Ertragsanteilstabelle (§ 22 Nr. 1 Satz 3 Buchst. a Doppelbuchst. bb EStG)
 ERTRAGSANTEIL_TABELLE: Dict[int, float] = {
@@ -58,6 +58,14 @@ PLOTLY_DASH: Dict[str, str] = {
     "Altersvorsorgedepot komplett": "dash",
     "Schicht 3 Nettopolice": "dashdot",
     "HARF22 Bruttopolice": "dot",
+}
+
+PLOTLY_MARKERS: Dict[str, str] = {
+    "Hybrid (Altersvorsorgedepot und ETF)": "circle",
+    "Freies ETF-Depot": "square",
+    "Altersvorsorgedepot komplett": "diamond",
+    "Schicht 3 Nettopolice": "triangle-up",
+    "HARF22 Bruttopolice": "x",
 }
 
 PLOTLY_CONFIG: Dict[str, object] = {
@@ -5119,17 +5127,20 @@ def _base_plotly_layout(
 
 
 def plot_deterministischer_verlauf_plotly(
-    det_res: Dict[str, Dict], jahre_x: np.ndarray, anspar_jahre: int, feste_rendite_pa: float, is_real: bool
+    det_res: Dict[str, Dict], jahre_x: np.ndarray, anspar_jahre: int, feste_rendite_pa: float, is_real: bool,
+    start_alter: int = 26,
 ) -> go.Figure:
     sort_key = "gesamt_netto_real" if is_real else "gesamt_netto_nom"
     order = sorted(det_res.keys(), key=lambda k: det_res[k][sort_key], reverse=True)
     key_m = "m_netto_real" if is_real else "m_netto_nom"
     unit_lbl = "real, heutige Kaufkraft" if is_real else "nominal, künftige Euro"
+    alter_x = float(start_alter) + jahre_x
+    renten_alt_x = float(start_alter + anspar_jahre)
 
     fig = go.Figure()
-    fig.add_vrect(x0=0, x1=anspar_jahre, fillcolor="rgba(59, 130, 246, 0.09)", layer="below", line_width=0)
-    fig.add_vrect(x0=anspar_jahre, x1=float(jahre_x[-1]), fillcolor="rgba(245, 158, 11, 0.09)", layer="below", line_width=0)
-    fig.add_vline(x=anspar_jahre, line_dash="dash", line_color="#94A3B8", line_width=1.3)
+    fig.add_vrect(x0=float(alter_x[0]), x1=renten_alt_x, fillcolor="rgba(59, 130, 246, 0.09)", layer="below", line_width=0)
+    fig.add_vrect(x0=renten_alt_x, x1=float(alter_x[-1]), fillcolor="rgba(245, 158, 11, 0.09)", layer="below", line_width=0)
+    fig.add_vline(x=renten_alt_x, line_dash="dash", line_color="#94A3B8", line_width=1.3)
 
     fig.add_annotation(x=0.015, y=0.96, xref="paper", yref="paper", text="<b>Einzahlphase</b>",
                        showarrow=False, xanchor="left", yanchor="top",
@@ -5140,17 +5151,17 @@ def plot_deterministischer_verlauf_plotly(
 
     for s in order:
         fig.add_trace(go.Scatter(
-            x=jahre_x, y=det_res[s][key_m], mode="lines", name=s,
+            x=alter_x, y=det_res[s][key_m], mode="lines", name=s,
             line=dict(color=COLORS[s], dash=PLOTLY_DASH[s], width=2.8 if "Hybrid" in s else 2.2),
             hovertemplate="%{y:,.0f} Euro",
         ))
 
     layout = _base_plotly_layout(
-        title_main="Deterministischer Netto-Kapitalstock bei fester Verzinsung",
-        title_sub=f"Feste Jahresrendite: {feste_rendite_pa * 100:.2f} Prozent vor Produktkosten | Darstellung: {unit_lbl}".replace(".", ","),
-        x_title="Simulationsjahr (0 = Beginn der Einzahlphase)",
+        title_main="Netto-Kapitalstock im Lebensverlauf bei fester Verzinsung",
+        title_sub=f"Feste Jahresrendite: {feste_rendite_pa * 100:.2f} Prozent vor Produktkosten | Alter {start_alter} → {int(renten_alt_x)} → {int(round(alter_x[-1]))} | Darstellung: {unit_lbl}".replace(".", ","),
+        x_title="Lebensalter (Jahre)",
         y_title=f"Netto-Kapitalstock ({unit_lbl})",
-        height=590, bottom_margin=165, legend_y=-0.24,
+        height=560, bottom_margin=165, legend_y=-0.25,
     )
     layout["yaxis"]["ticksuffix"] = " Euro"
     layout["yaxis"]["rangemode"] = "tozero"
@@ -5576,17 +5587,20 @@ def plot_pleite_kurve_plotly(pleite_df: pd.DataFrame, x_label: str, titel_haupt:
 
 def plot_einzelprodukt_verlauf_plotly(
     produkt_name: str, res_produkt: Dict, res_benchmark: Dict,
-    jahre_x: np.ndarray, anspar_jahre: int, feste_rendite_pa: float, is_real: bool
+    jahre_x: np.ndarray, anspar_jahre: int, feste_rendite_pa: float, is_real: bool,
+    start_alter: int = 26,
 ) -> go.Figure:
     key_b = "m_brutto_real" if is_real else "m_brutto_nom"
     key_n = "m_netto_real" if is_real else "m_netto_nom"
     unit_lbl = "real, heutige Kaufkraft" if is_real else "nominal, künftige Euro"
     c_main = COLORS.get(produkt_name, "#2DD4BF")
+    alter_x = float(start_alter) + jahre_x
+    renten_alt_x = float(start_alter + anspar_jahre)
 
     fig = go.Figure()
-    fig.add_vrect(x0=0, x1=anspar_jahre, fillcolor="rgba(59, 130, 246, 0.08)", layer="below", line_width=0)
-    fig.add_vrect(x0=anspar_jahre, x1=float(jahre_x[-1]), fillcolor="rgba(245, 158, 11, 0.08)", layer="below", line_width=0)
-    fig.add_vline(x=anspar_jahre, line_dash="dash", line_color="#94A3B8", line_width=1.3)
+    fig.add_vrect(x0=float(alter_x[0]), x1=renten_alt_x, fillcolor="rgba(59, 130, 246, 0.08)", layer="below", line_width=0)
+    fig.add_vrect(x0=renten_alt_x, x1=float(alter_x[-1]), fillcolor="rgba(245, 158, 11, 0.08)", layer="below", line_width=0)
+    fig.add_vline(x=renten_alt_x, line_dash="dash", line_color="#94A3B8", line_width=1.3)
 
     fig.add_annotation(x=0.015, y=0.96, xref="paper", yref="paper", text="<b>Einzahlphase</b>",
                        showarrow=False, xanchor="left", yanchor="top",
@@ -5595,22 +5609,22 @@ def plot_einzelprodukt_verlauf_plotly(
                        showarrow=False, xanchor="right", yanchor="top",
                        font=dict(size=11, color="#FCD34D"), bgcolor="rgba(15, 23, 42, 0.88)", bordercolor="#B45309", borderpad=4)
 
-    fig.add_trace(go.Scatter(x=jahre_x, y=res_produkt[key_b], mode="lines",
+    fig.add_trace(go.Scatter(x=alter_x, y=res_produkt[key_b], mode="lines",
                              name=f"{produkt_name} – Brutto vor Auszahlungssteuer",
                              line=dict(color=c_main, dash="dash", width=1.9), hovertemplate="%{y:,.0f} Euro"))
-    fig.add_trace(go.Scatter(x=jahre_x, y=res_produkt[key_n], mode="lines",
+    fig.add_trace(go.Scatter(x=alter_x, y=res_produkt[key_n], mode="lines",
                              name=f"{produkt_name} – Netto nach latenten Steuern",
                              line=dict(color=c_main, dash="solid", width=2.8), fill="tonexty",
                              fillcolor="rgba(45, 212, 191, 0.10)", hovertemplate="%{y:,.0f} Euro"))
     if produkt_name != "Freies ETF-Depot":
-        fig.add_trace(go.Scatter(x=jahre_x, y=res_benchmark[key_n], mode="lines",
+        fig.add_trace(go.Scatter(x=alter_x, y=res_benchmark[key_n], mode="lines",
                                  name="Vergleich: Freies ETF-Depot (Netto)",
                                  line=dict(color="#94A3B8", dash="dot", width=2.1), hovertemplate="%{y:,.0f} Euro"))
 
     layout = _base_plotly_layout(
         title_main=f"Kapitalstock-Verlauf: {produkt_name}",
-        title_sub=f"Feste Rendite: {feste_rendite_pa * 100:.2f} Prozent vor Produktkosten | Darstellung: {unit_lbl}".replace(".", ","),
-        x_title="Simulationsjahr", y_title=f"Kapitalstock ({unit_lbl})",
+        title_sub=f"Feste Rendite: {feste_rendite_pa * 100:.2f} Prozent vor Produktkosten | Alter {start_alter} → {int(renten_alt_x)} → {int(round(alter_x[-1]))} | Darstellung: {unit_lbl}".replace(".", ","),
+        x_title="Lebensalter (Jahre)", y_title=f"Kapitalstock ({unit_lbl})",
         height=540, bottom_margin=155, legend_y=-0.25,
     )
     layout["yaxis"]["ticksuffix"] = " Euro"
@@ -5773,13 +5787,17 @@ def plot_rechner_kapitalstock_verlauf_plotly(
     kurven_modus_key: str,
     methode_label: str,
     is_real: bool,
+    start_alter: int = 26,
+    umschichtung_jahre: int = 0,
+    hat_umschichtung: bool = False,
 ) -> go.Figure:
     """
     Zeigt den Verlauf des Netto-Kapitalstocks aller 5 Produkte im Sparraten- & Rentenrechner
-    ueber Einzahl- und Auszahlphase (Median und/oder das dynamische Pleitegrenzen-Perzentil P{max_pleite}).
+    ueber Lebensalter inkl. Umschichtungs-Phase (Median und/oder dynamisches Pleitegrenzen-Perzentil P{max_pleite}).
     """
-    x_grid = calc_res["jahre_grid"]
-    anspar_j = calc_res["anspar_jahre"]
+    anspar_j = int(calc_res["anspar_jahre"])
+    x_grid = float(start_alter) + np.asarray(calc_res["jahre_grid"], dtype=float)
+    split_x = float(start_alter + anspar_j)
     unit_lbl = "real, heutige Kaufkraft" if is_real else "nominal, künftige Euro"
     raw = calc_res["raw"]
     pleite_p = int(round(calc_res["max_pleite_pct"]))
@@ -5802,19 +5820,32 @@ def plot_rechner_kapitalstock_verlauf_plotly(
         )
 
     fig = go.Figure()
-    fig.add_vrect(x0=0, x1=anspar_j, fillcolor="rgba(59, 130, 246, 0.08)", layer="below", line_width=0)
-    fig.add_vrect(x0=anspar_j, x1=float(x_grid[-1]), fillcolor="rgba(245, 158, 11, 0.08)", layer="below", line_width=0)
-    fig.add_vline(x=anspar_j, line_dash="dash", line_color="#94A3B8", line_width=1.4)
+    u_start = max(float(x_grid[0]), split_x - float(umschichtung_jahre)) if (hat_umschichtung and umschichtung_jahre > 0) else split_x
+    fig.add_vrect(x0=float(x_grid[0]), x1=u_start, fillcolor="rgba(59, 130, 246, 0.08)", layer="below", line_width=0)
+    if u_start < split_x:
+        fig.add_vrect(x0=u_start, x1=split_x, fillcolor="rgba(167, 139, 250, 0.14)", layer="below", line_width=0)
+        fig.add_vline(x=u_start, line_dash="dot", line_color="#A78BFA", line_width=1.2)
+    fig.add_vrect(x0=split_x, x1=float(x_grid[-1]), fillcolor="rgba(245, 158, 11, 0.08)", layer="below", line_width=0)
+    fig.add_vline(x=split_x, line_dash="dash", line_color="#94A3B8", line_width=1.4)
 
     fig.add_annotation(
         x=0.015, y=0.96, xref="paper", yref="paper", text="<b>Einzahlphase</b>",
         showarrow=False, xanchor="left", yanchor="top",
-        font=dict(size=11, color="#93C5FD"), bgcolor="rgba(15, 23, 42, 0.88)", bordercolor="#1D4ED8", borderpad=4,
+        font=dict(size=11, color="#93C5FD"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#1D4ED8", borderpad=4,
     )
+    if u_start < split_x:
+        mid_u = (u_start + split_x) / 2.0
+        x_frac = (mid_u - float(x_grid[0])) / max(1.0, float(x_grid[-1] - x_grid[0]))
+        if 0.16 < x_frac < 0.84:
+            fig.add_annotation(
+                x=x_frac, y=0.96, xref="paper", yref="paper", text="<b>Umschichtung</b>",
+                showarrow=False, xanchor="center", yanchor="top",
+                font=dict(size=10.5, color="#DDD6FE"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#7C3AED", borderpad=4,
+            )
     fig.add_annotation(
         x=0.985, y=0.96, xref="paper", yref="paper", text="<b>Auszahlphase</b>",
         showarrow=False, xanchor="right", yanchor="top",
-        font=dict(size=11, color="#FCD34D"), bgcolor="rgba(15, 23, 42, 0.88)", bordercolor="#B45309", borderpad=4,
+        font=dict(size=11, color="#FCD34D"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#B45309", borderpad=4,
     )
 
     zeige_p50 = kurven_modus_key in ("both", "p50")
@@ -5853,7 +5884,7 @@ def plot_rechner_kapitalstock_verlauf_plotly(
     layout = _base_plotly_layout(
         title_main=f"{methode_label}: {szen_title}",
         title_sub=szen_sub,
-        x_title="Simulationsjahr (0 = Beginn der Einzahlphase)",
+        x_title="Lebensalter (Jahre)",
         y_title=f"Netto-Kapitalstock ({unit_lbl})",
         height=660 if beide_kurven else 590,
         bottom_margin=235 if beide_kurven else 185,
@@ -6165,6 +6196,77 @@ def plot_leibrente_produktvergleich_plotly(
     fig.update_xaxes(title_text="Lebensalter (Jahre)", showgrid=True, gridcolor="#1F2937", linecolor="#334155", row=1, col=2)
     fig.update_yaxes(title_text="Euro", tickformat=",.0f", rangemode="tozero", showgrid=True, gridcolor="#1F2937", linecolor="#334155", row=1, col=1)
     fig.update_yaxes(title_text="Euro / Monat", tickformat=",.0f", rangemode="tozero", showgrid=True, gridcolor="#1F2937", linecolor="#334155", row=1, col=2)
+    return fig
+
+
+def plot_leibrente_kum_auszahlungen_plotly(
+    prod_cmp: Dict[str, Any], is_real: bool, mit_etf_ref: bool = True
+) -> go.Figure:
+    """
+    Eigenstaendiges Vollbreiten-Diagramm fuer Reiter 2 (Abschnitt 2.2):
+    Kumulierte Netto-Auszahlungen je Produkt ueber das Lebensalter bis 105 (ohne doppelte Monatsrente).
+    """
+    alter = prod_cmp["alter_jahre"]
+    surv_pct = prod_cmp["surv_prob"] * 100.0
+    strats_d = prod_cmp["strategien"]
+    modus = prod_cmp["modus"]
+    kombi_alt = prod_cmp["kombi_alter"]
+    unit_lbl = "real, heutige Kaufkraft" if is_real else "nominal, künftige Euro"
+    k_ausz = "kum_ausz_real" if is_real else "kum_ausz_nom"
+    k_mon = "mon_rente_real" if is_real else "mon_rente_nom"
+
+    modus_txt = (
+        f"Lebenslange Leibrente ab Alter {prod_cmp['renten_alter']}"
+        if modus == "leibrente"
+        else f"Kombi-Rente (Entnahmeplan bis Alter {kombi_alt}, dann Leibrente)"
+    )
+
+    aktive = [s for s in STRATEGIEN_REIHENFOLGE if mit_etf_ref or s != "Freies ETF-Depot"]
+    idx_sort = min(len(alter) - 1, max(0, 95 - prod_cmp["renten_alter"]))
+    aktive = sorted(aktive, key=lambda s: strats_d[s][k_ausz][idx_sort], reverse=True)
+
+    fig = go.Figure()
+    for s in aktive:
+        d = strats_d[s]
+        lbl = _leibrente_prod_label(s, modus, kombi_alt)
+        dash_s = "dot" if s == "Freies ETF-Depot" else PLOTLY_DASH[s]
+        width_s = 2.0 if s == "Freies ETF-Depot" else (2.9 if "Nettopolice" in s or "Hybrid" in s else 2.4)
+        fig.add_trace(go.Scatter(
+            x=alter,
+            y=d[k_ausz],
+            mode="lines",
+            name=lbl,
+            line=dict(color=COLORS[s], dash=dash_s, width=width_s),
+            customdata=np.column_stack([surv_pct, d[k_mon]]),
+            hovertemplate=(
+                "<b>" + lbl + "</b><br>"
+                "Alter %{x} (Überlebensw.: %{customdata[0]:.1f} %)<br>"
+                "Kum. Netto-Auszahlungen: %{y:,.0f} Euro<br>"
+                "Monatsrente in diesem Alter: %{customdata[1]:,.0f} Euro/M.<extra></extra>"
+            ),
+        ))
+
+    if modus == "kombi":
+        fig.add_vline(
+            x=kombi_alt, line_dash="dot", line_color="#60A5FA", line_width=1.4,
+            annotation_text=f"Kombi-Verrentung: Alter {kombi_alt}",
+            annotation_position="top right",
+            annotation_font=dict(size=10.5, color="#93C5FD"),
+        )
+
+    layout = _base_plotly_layout(
+        title_main=f"Kumulierte Netto-Auszahlungen im Produktvergleich ({modus_txt})",
+        title_sub=(
+            f"Summe aller bis zum jeweiligen Lebensalter ausgezahlten Netto-Renten (ohne Nachlass) | "
+            f"Rentendynamik {_fmt_pct(prod_cmp['leibrente_dynamik_pa'], 1)} p.a. | Darstellung: {unit_lbl}"
+        ),
+        x_title="Erreichtes Lebensalter (Jahre)",
+        y_title=f"Kumulierte Netto-Auszahlungen ({unit_lbl})",
+        height=520, bottom_margin=175, legend_y=-0.26,
+    )
+    layout["yaxis"]["ticksuffix"] = " Euro"
+    layout["yaxis"]["rangemode"] = "tozero"
+    fig.update_layout(**layout)
     return fig
 
 
@@ -6569,6 +6671,149 @@ def _baue_cf_map_aus_det(det_like: Dict[str, Dict[str, Any]], is_real: bool) -> 
     return out_m
 
 
+def plot_monatliche_sparrate_und_rente_scatter_plotly(
+    cf_map: Dict[str, Dict[str, Any]],
+    x_ages: np.ndarray,
+    start_alter: int,
+    renten_alter: int,
+    anspar_j: int,
+    wunsch_rente_real: float,
+    makro: MakroParameter,
+    is_real: bool,
+    kontext_titel: str,
+    kontext_sub: str,
+    kombi_alter: Optional[int] = None,
+    umschichtung_jahre: int = 0,
+    hat_umschichtung: bool = False,
+    nutze_p10: bool = False,
+    mit_etf_ref: bool = True,
+    produkt_labels: Optional[Dict[str, str]] = None,
+) -> go.Figure:
+    """
+    Einheitlicher Top-Scatterplot fuer alle Hauptreiter (direkt auf den ersten Blick):
+    - X-Achse: Lebensalter (Jahre) ueber Anspar- und Auszahlphase.
+    - Einzahlphase: Monatliche eigene Sparrate (identisch fuer alle 5 Produkte) sowie optional der
+      monatliche Gesamtzufluss im AV-/Hybrid-Modell inkl. Zulagen & Steuererstattungen.
+    - Auszahlphase: Fuer jedes Produkt die tatsaechlich ausgezahlte monatliche Netto-Rente als
+      klar unterscheidbare Scatter-Linie (lines+markers) plus Referenzlinie fuer die Wunschrente.
+      Macht sofort sichtbar, ob und wie lange jedes Produkt die Rente durchhaelt!
+    """
+    unit_lbl = "real, heutige Kaufkraft" if is_real else "nominal, künftige Euro"
+    split_x = float(renten_alter) + 0.5
+    u_start = max(float(x_ages[0]) - 0.5, split_x - float(umschichtung_jahre)) if (hat_umschichtung and umschichtung_jahre > 0) else split_x
+
+    fig = go.Figure()
+    fig.add_vrect(x0=float(x_ages[0]) - 0.5, x1=u_start, fillcolor="rgba(59, 130, 246, 0.07)", layer="below", line_width=0)
+    if u_start < split_x:
+        fig.add_vrect(x0=u_start, x1=split_x, fillcolor="rgba(167, 139, 250, 0.13)", layer="below", line_width=0)
+        fig.add_vline(x=u_start, line_dash="dot", line_color="#A78BFA", line_width=1.2)
+    fig.add_vrect(x0=split_x, x1=float(x_ages[-1]) + 0.5, fillcolor="rgba(245, 158, 11, 0.07)", layer="below", line_width=0)
+    fig.add_vline(x=split_x, line_dash="dash", line_color="#94A3B8", line_width=1.4)
+
+    if kombi_alter is not None and kombi_alter > renten_alter and kombi_alter < int(x_ages[-1]):
+        fig.add_vline(
+            x=float(kombi_alter) + 0.5, line_dash="dot", line_color="#60A5FA", line_width=1.4,
+            annotation_text=f"Kombi-Verrentung: Alter {kombi_alter}",
+            annotation_position="top right",
+            annotation_font=dict(size=10.5, color="#93C5FD"),
+        )
+
+    fig.add_annotation(
+        x=0.015, y=0.97, xref="paper", yref="paper", text="<b>Einzahlphase (monatliche Sparrate)</b>",
+        showarrow=False, xanchor="left", yanchor="top",
+        font=dict(size=11, color="#93C5FD"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#1D4ED8", borderpad=4,
+    )
+    if u_start < split_x:
+        mid_u = (u_start + split_x) / 2.0
+        x_frac = (mid_u - float(x_ages[0])) / max(1.0, float(x_ages[-1] - x_ages[0]))
+        if 0.22 < x_frac < 0.78:
+            fig.add_annotation(
+                x=x_frac, y=0.97, xref="paper", yref="paper", text="<b>Umschichtung</b>",
+                showarrow=False, xanchor="center", yanchor="top",
+                font=dict(size=10.5, color="#DDD6FE"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#7C3AED", borderpad=4,
+            )
+    fig.add_annotation(
+        x=0.985, y=0.97, xref="paper", yref="paper", text="<b>Auszahlphase (monatliche Netto-Rente je Produkt)</b>",
+        showarrow=False, xanchor="right", yanchor="top",
+        font=dict(size=11, color="#FCD34D"), bgcolor="rgba(15, 23, 42, 0.90)", bordercolor="#B45309", borderpad=4,
+    )
+
+    # --- EINZAHLPHASE: Eigene Sparrate (identisch fuer alle 5 Produkte) + optional AV/Hybrid-Zufluss ---
+    x_ein = x_ages[:anspar_j]
+    ref_s = next(iter(cf_map.keys()))
+    m_eig_ein = (cf_map[ref_s]["yr_eigen"][:anspar_j]) / 12.0
+    if len(x_ein) > 0:
+        fig.add_trace(go.Scatter(
+            x=x_ein,
+            y=m_eig_ein,
+            mode="lines+markers",
+            name="Eigene Sparrate pro Monat (identisch für alle 5 Produkte)",
+            line=dict(color="#3B82F6", width=2.8),
+            marker=dict(symbol="circle", size=5.5, color="#3B82F6"),
+            hovertemplate="Eigene Sparrate: %{y:,.0f} Euro/Monat",
+        ))
+        if "Hybrid (Altersvorsorgedepot und ETF)" in cf_map:
+            fd_h = cf_map["Hybrid (Altersvorsorgedepot und ETF)"]
+            m_foerd_h = (fd_h["yr_zulage"][:anspar_j] + fd_h["yr_erstattung"][:anspar_j]) / 12.0
+            if float(np.max(m_foerd_h)) > 1.0:
+                fig.add_trace(go.Scatter(
+                    x=x_ein,
+                    y=m_eig_ein + m_foerd_h,
+                    mode="lines+markers",
+                    name="AV / Hybrid Zufluss inkl. Zulagen & Steuererstattung",
+                    line=dict(color="#F97316", dash="dot", width=2.0),
+                    marker=dict(symbol="diamond-open", size=5.5, color="#F97316"),
+                    hovertemplate="AV / Hybrid inkl. Förderung: %{y:,.0f} Euro/Monat",
+                ))
+
+    # --- AUSZAHLPHASE: Wunschrente-Ziel + ausgezahlte Monatsrente je Produkt als Scatterplot ---
+    x_aus = x_ages[anspar_j:]
+    if len(x_aus) > 0:
+        # Ziel-Wunschrente (Referenzlinie)
+        if is_real:
+            y_ziel = np.full(len(x_aus), float(wunsch_rente_real), dtype=float)
+        else:
+            yrs_from_start = (x_aus - float(start_alter)) - 0.5
+            y_ziel = float(wunsch_rente_real) * ((1.0 + makro.dynamik_entnahme_pa) ** yrs_from_start)
+        fig.add_trace(go.Scatter(
+            x=x_aus,
+            y=y_ziel,
+            mode="lines",
+            name=f"Wunschrente (Ziel: {_fmt_eur(wunsch_rente_real)}/M. real)",
+            line=dict(color="#94A3B8", dash="dash", width=1.6),
+            hovertemplate="Wunschrente (Ziel): %{y:,.0f} Euro/Monat",
+        ))
+
+        aktive = [s for s in STRATEGIEN_REIHENFOLGE if s in cf_map and (mit_etf_ref or s != "Freies ETF-Depot")]
+        for s in aktive:
+            ds = cf_map[s]
+            arr_src = ds["yr_ausz_p10"] if (nutze_p10 and ds.get("yr_ausz_p10") is not None) else ds["yr_ausz"]
+            y_aus = arr_src[anspar_j:] / 12.0
+            lbl_s = produkt_labels[s] if (produkt_labels and s in produkt_labels) else s
+            fig.add_trace(go.Scatter(
+                x=x_aus,
+                y=y_aus,
+                mode="lines+markers",
+                name=f"Rente: {lbl_s}",
+                line=dict(color=COLORS[s], dash=PLOTLY_DASH[s], width=2.4 if "Hybrid" in s else 2.0),
+                marker=dict(symbol=PLOTLY_MARKERS.get(s, "circle"), size=6.2, color=COLORS[s], line=dict(color="#0F172A", width=0.6)),
+                hovertemplate=f"{lbl_s}: " + "%{y:,.0f} Euro/Monat",
+            ))
+
+    layout = _base_plotly_layout(
+        title_main=kontext_titel,
+        title_sub=f"{kontext_sub} | Darstellung: {unit_lbl}",
+        x_title="Lebensalter (Jahre)",
+        y_title=f"Euro pro Monat ({unit_lbl})",
+        height=575, bottom_margin=210, legend_y=-0.24,
+    )
+    layout["yaxis"]["ticksuffix"] = " Euro"
+    layout["yaxis"]["rangemode"] = "tozero"
+    layout["xaxis"]["dtick"] = 5
+    fig.update_layout(**layout)
+    return fig
+
+
 def plot_rein_raus_gesamtbilanz_plotly(
     cf_map: Dict[str, Dict[str, Any]],
     kontext_titel: str,
@@ -6577,8 +6822,7 @@ def plot_rein_raus_gesamtbilanz_plotly(
 ) -> go.Figure:
     """
     Eigenstaendiges Vollbreiten-Diagramm: Gesamtbilanz 'Was ging rein -> Was geht raus' fuer alle 5 Produkte.
-    Zeigt sauber getrennt: Eigene Einzahlungen, Grundzulage, Kinderzulage (falls aktiv), Steuererstattungen
-    und Netto-Kapitalertrag (nach Steuern & Kosten) sowie einen Rauten-Marker fuer die kumulierte Netto-Rente.
+    Kontraststarke, klar unterscheidbare Farben fuer alle Komponenten.
     """
     unit_lbl = "real, heutige Kaufkraft" if is_real else "nominal, künftige Euro"
     order = sorted(cf_map.keys(), key=lambda s: cf_map[s]["gesamt_netto"], reverse=False)
@@ -6599,14 +6843,14 @@ def plot_rein_raus_gesamtbilanz_plotly(
     cdata = np.column_stack([eig_v, gzul_v, kzul_v, ers_v, rein_v, ent_v, rst_v, ges_v, faktoren])
     hover_tpl = (
         "<b>%{y}</b><br>"
-        "Eigene Einzahlungen: %{customdata[0]:,.0f} €<br>"
-        "Grundzulage: %{customdata[1]:,.0f} €<br>"
-        + ("Kinderzulage: %{customdata[2]:,.0f} €<br>" if hat_kinder else "")
-        + "Steuererstattungen: %{customdata[3]:,.0f} €<br>"
-        "<i>Gesamt eingezahlt (Rein): %{customdata[4]:,.0f} €</i><br>"
-        "Kum. Netto-Rente: %{customdata[5]:,.0f} €<br>"
-        "Netto-Restkapital: %{customdata[6]:,.0f} €<br>"
-        "<b>Gesamtnutzen (Raus): %{customdata[7]:,.0f} € (%{customdata[8]:.1f}× Eigenanteil)</b><extra></extra>"
+        "Eigene Einzahlungen: %{customdata[0]:,.0f} Euro<br>"
+        "Grundzulage: %{customdata[1]:,.0f} Euro<br>"
+        + ("Kinderzulage: %{customdata[2]:,.0f} Euro<br>" if hat_kinder else "")
+        + "Steuererstattungen: %{customdata[3]:,.0f} Euro<br>"
+        "<i>Gesamt eingezahlt (Rein): %{customdata[4]:,.0f} Euro</i><br>"
+        "Kum. Netto-Rente: %{customdata[5]:,.0f} Euro<br>"
+        "Netto-Restkapital: %{customdata[6]:,.0f} Euro<br>"
+        "<b>Gesamtnutzen (Raus): %{customdata[7]:,.0f} Euro (%{customdata[8]:.1f}× Eigenanteil)</b><extra></extra>"
     )
 
     fig = go.Figure()
@@ -6618,23 +6862,23 @@ def plot_rein_raus_gesamtbilanz_plotly(
     fig.add_trace(go.Bar(
         y=order, x=gzul_v, orientation="h",
         name="Grundzulage (Rein)",
-        marker_color="#14B8A6", customdata=cdata, hovertemplate=hover_tpl,
+        marker_color="#F97316", customdata=cdata, hovertemplate=hover_tpl,
     ))
     if hat_kinder:
         fig.add_trace(go.Bar(
             y=order, x=kzul_v, orientation="h",
             name="Kinderzulage (Rein)",
-            marker_color="#38BDF8", customdata=cdata, hovertemplate=hover_tpl,
+            marker_color="#EC4899", customdata=cdata, hovertemplate=hover_tpl,
         ))
     fig.add_trace(go.Bar(
         y=order, x=ers_v, orientation="h",
         name="Steuererstattungen (Rein)",
-        marker_color="#A78BFA", customdata=cdata, hovertemplate=hover_tpl,
+        marker_color="#A855F7", customdata=cdata, hovertemplate=hover_tpl,
     ))
     fig.add_trace(go.Bar(
         y=order, x=ert_v, orientation="h",
         name="Netto-Kapitalertrag (Börse nach Steuern & Kosten)",
-        marker_color="#10B981",
+        marker_color="#22C55E",
         text=[f"  {_fmt_eur(g)} ({f:.1f}×)" for g, f in zip(ges_v, faktoren)],
         textposition="outside",
         textfont=dict(size=10.5, color="#F8FAFC"),
@@ -6644,8 +6888,8 @@ def plot_rein_raus_gesamtbilanz_plotly(
     fig.add_trace(go.Scatter(
         y=order, x=ent_v, mode="markers",
         name="Davon kumulierte Netto-Rente (Raus)",
-        marker=dict(symbol="diamond", size=10, color="#F59E0B", line=dict(color="#0F172A", width=1.4)),
-        hovertemplate="<b>%{y}</b><br>Kumulierte Netto-Rente (Raus): %{x:,.0f} €<extra></extra>",
+        marker=dict(symbol="diamond", size=11, color="#FACC15", line=dict(color="#0F172A", width=1.6)),
+        hovertemplate="<b>%{y}</b><br>Kumulierte Netto-Rente (Raus): %{x:,.0f} Euro<extra></extra>",
     ))
 
     max_x = max(100_000.0, max(bar_tot + ges_v) * 1.28)
@@ -6679,10 +6923,9 @@ def plot_einzelprodukt_cashflow_verlauf_plotly(
     is_real: bool,
 ) -> go.Figure:
     """
-    Eigenstaendiges Vollbreiten-Diagramm fuer EIN gewaehltes Produkt:
-    Zeigt im Zeitverlauf pro Monat, was reinging (Eigene Sparrate, Grundzulage, ggf. Kinderzulage,
-    Steuererstattungen) und wie hoch die monatliche Netto-Rente in der Auszahlphase ausfaellt
-    (in Methoden A & B zusaetzlich mit der P10-Stress-Linie).
+    Eigenstaendiges Vollbreiten-Diagramm fuer EIN gewaehltes Produkt (Abschnitt 3.1):
+    Zeigt pro Lebensalter, was reinging (Eigene Sparrate, Grundzulage, ggf. Kinderzulage,
+    Steuererstattungen – mit identischem Farbschema wie in der Gesamtbilanz) und die Netto-Monatsrente.
     """
     unit_lbl = "real, heutige Kaufkraft" if is_real else "nominal, künftige Euro"
     m_eig = fd["yr_eigen"] / 12.0
@@ -6714,34 +6957,34 @@ def plot_einzelprodukt_cashflow_verlauf_plotly(
         x=x_years, y=m_eig, name="Eigene Sparrate (Rein)",
         marker_color="#3B82F6",
         customdata=m_eig * 12.0,
-        hovertemplate="Eigene Sparrate: %{y:,.0f} €/M. (%{customdata:,.0f} €/J.)",
+        hovertemplate="Eigene Sparrate: %{y:,.0f} Euro/M. (%{customdata:,.0f} Euro/J.)",
     ))
     if hat_foerd:
         fig.add_trace(go.Bar(
             x=x_years, y=m_gzul, name="Grundzulage (Rein)",
-            marker_color="#14B8A6",
+            marker_color="#F97316",
             customdata=m_gzul * 12.0,
-            hovertemplate="Grundzulage: %{y:,.0f} €/M. (%{customdata:,.0f} €/J.)",
+            hovertemplate="Grundzulage: %{y:,.0f} Euro/M. (%{customdata:,.0f} Euro/J.)",
         ))
         if hat_kinder:
             fig.add_trace(go.Bar(
                 x=x_years, y=m_kzul, name="Kinderzulage (Rein)",
-                marker_color="#38BDF8",
+                marker_color="#EC4899",
                 customdata=m_kzul * 12.0,
-                hovertemplate="Kinderzulage: %{y:,.0f} €/M. (%{customdata:,.0f} €/J.)",
+                hovertemplate="Kinderzulage: %{y:,.0f} Euro/M. (%{customdata:,.0f} Euro/J.)",
             ))
         fig.add_trace(go.Bar(
             x=x_years, y=m_ers, name="Steuererstattungen (Rein)",
-            marker_color="#A78BFA",
+            marker_color="#A855F7",
             customdata=m_ers * 12.0,
-            hovertemplate="Steuererstattungen: %{y:,.0f} €/M. (%{customdata:,.0f} €/J.)",
+            hovertemplate="Steuererstattungen: %{y:,.0f} Euro/M. (%{customdata:,.0f} Euro/J.)",
         ))
 
     fig.add_trace(go.Bar(
         x=x_years, y=m_aus, name=f"Netto-Monatsrente ({fokus_produkt}, Raus)",
-        marker_color="rgba(245, 158, 11, 0.82)",
+        marker_color="rgba(250, 204, 21, 0.82)",
         customdata=m_aus * 12.0,
-        hovertemplate="Netto-Rente: %{y:,.0f} €/M. (%{customdata:,.0f} €/J.)",
+        hovertemplate="Netto-Rente: %{y:,.0f} Euro/M. (%{customdata:,.0f} Euro/J.)",
     ))
 
     if m_aus_p10 is not None:
@@ -6752,7 +6995,7 @@ def plot_einzelprodukt_cashflow_verlauf_plotly(
                 mode="lines",
                 name="Netto-Rente P10 (10. Perzentil – Stresspfad)",
                 line=dict(color="#FB7185", dash="dot", width=2.4),
-                hovertemplate="Stress-Rente (P10): %{y:,.0f} €/M.",
+                hovertemplate="Stress-Rente (P10): %{y:,.0f} Euro/M.",
             ))
 
     layout = _base_plotly_layout(
@@ -6766,91 +7009,88 @@ def plot_einzelprodukt_cashflow_verlauf_plotly(
     layout["bargap"] = 0.14
     layout["yaxis"]["ticksuffix"] = " Euro"
     layout["yaxis"]["rangemode"] = "tozero"
+    layout["xaxis"]["dtick"] = 5
     fig.update_layout(**layout)
     return fig
 
 
 def render_ueberblick_gesamtbilanz_block(
     cf_map: Dict[str, Dict[str, Any]],
+    x_ages: np.ndarray,
+    start_alter: int,
+    renten_alter: int,
     anspar_j: int,
-    kontext_titel: str,
+    wunsch_rente_real: float,
+    makro: MakroParameter,
+    kontext_titel_scatter: str,
+    kontext_titel_bilanz: str,
     kontext_sub: str,
     eckdaten_wert: str,
     eckdaten_sub: str,
+    ausz_kurz_txt: str,
     is_real: bool,
+    key_prefix: str,
     ist_median: bool = False,
+    kombi_alter: Optional[int] = None,
+    umschichtung_jahre: int = 0,
+    hat_umschichtung: bool = False,
+    mit_etf_ref: bool = True,
+    produkt_labels: Optional[Dict[str, str]] = None,
 ) -> None:
     """
-    Abschnitt 1 der ersten 4 Reiter:
-    - 5 produktuebergreifende Ueberblicks-Kacheln (Zeitraum/Rahmen, Eigene Einzahlungen,
-      Staatliche Foerderung inkl. Grund-/Kinderzulage & Steuererstattungen,
-      Monatsrente-Spanne, bester Gesamtnutzen inkl. Hebelfaktor)
-    - Vollbreiten-Chart: Gesamtbilanz 'Was ging rein -> Was geht raus' fuer alle 5 Produkte
-    - Aufklappbare Kurzbilanz-Tabelle
+    Einheitlicher Abschnitt 1 fuer alle Hauptreiter (Auf einen Blick):
+    1) 4 produktuebergreifende Eckdaten-Kacheln (Zeitraum/Alter, monatliche Sparrate fuer alle 5 Produkte,
+       Ziel-Wunschrente & Auszahlungsform, bester Gesamtnutzen inkl. Hebelfaktor) – keine produktspezifische
+       Foerder-Kachel und keine verwirrende Durchschnitts-Rentenspanne!
+    2) Chart 1.1: Einheitlicher Scatterplot (Monatliche Sparrate + ausgezahlte Netto-Monatsrente je Produkt
+       ueber das Lebensalter; in Block-Bootstrap umschaltbar zwischen Median P50 und Stresspfad P10).
+    3) Chart 1.2: Gesamtbilanz 'Was ging rein -> Was geht raus' aller 5 Produkte + aufklappbare Kurzbilanz.
     """
     unit_short = "real" if is_real else "nominal"
     med_prefix = "Median " if ist_median else ""
 
     best_s = max(cf_map.keys(), key=lambda s: cf_map[s]["gesamt_netto"])
     d_best = cf_map[best_s]
-    d_foerd = cf_map.get("Hybrid (Altersvorsorgedepot und ETF)", d_best)
 
     eig_tot = d_best["eigen"]
     m_eig_arr = d_best["yr_eigen"] / 12.0
     spar_start = float(m_eig_arr[0]) if len(m_eig_arr) > 0 else 0.0
     spar_ende = float(m_eig_arr[max(0, min(len(m_eig_arr) - 1, anspar_j - 1))]) if anspar_j > 0 else 0.0
-
-    gzul_tot = d_foerd.get("grundzulagen", d_foerd["zulagen"])
-    kzul_tot = d_foerd.get("kinderzulagen", 0.0)
-    ers_tot = d_foerd["erstattung"]
-    foerd_tot = gzul_tot + kzul_tot + ers_tot
-    if kzul_tot > 1.0:
-        foerd_sub = f"Grundz.: {_fmt_eur(gzul_tot)} | Kinderz.: {_fmt_eur(kzul_tot)} | Erstatt.: {_fmt_eur(ers_tot)}"
+    if abs(spar_ende - spar_start) < 2.0:
+        spar_kpi_val = f"{_fmt_eur(spar_start)}/Monat"
     else:
-        foerd_sub = f"Grundzulage: {_fmt_eur(gzul_tot)} | Steuererstattungen: {_fmt_eur(ers_tot)}"
+        spar_kpi_val = f"{_fmt_eur(spar_start)} → {_fmt_eur(spar_ende)}/M."
 
-    # Monatsrente ueber alle Produkte (Start & Ende)
-    r_avgs = []
-    for s, ds in cf_map.items():
-        sl = (ds["yr_ausz"] / 12.0)[anspar_j:] if anspar_j < len(ds["yr_ausz"]) else (ds["yr_ausz"] / 12.0)
-        if len(sl) > 0:
-            r_avgs.append((s, float(np.mean(sl)), float(sl[0]), float(sl[-1])))
-    r_min_avg = min(x[1] for x in r_avgs) if r_avgs else 0.0
-    r_max_avg = max(x[1] for x in r_avgs) if r_avgs else 0.0
-    best_r_info = next((x for x in r_avgs if x[0] == best_s), (best_s, 0.0, 0.0, 0.0))
-    if abs(r_max_avg - r_min_avg) < 25.0:
-        rente_val_txt = f"Ø {_fmt_eur(best_r_info[1])}/M."
-        rente_sub_txt = f"Start: {_fmt_eur(best_r_info[2])} → Ende: {_fmt_eur(best_r_info[3])} €/M. (über alle Produkte)"
+    entn_j_eff = max(1, len(x_ages) - anspar_j)
+    if is_real:
+        ziel_kpi_val = f"{_fmt_eur(wunsch_rente_real)}/Monat"
+        ziel_kpi_sub = f"{ausz_kurz_txt} (heutige Kaufkraft)"
     else:
-        rente_val_txt = f"{_fmt_eur(r_min_avg)} – {_fmt_eur(r_max_avg)}/M."
-        rente_sub_txt = f"Ø je Produkt ({best_s}: Start {_fmt_eur(best_r_info[2])} → Ende {_fmt_eur(best_r_info[3])} €/M.)"
+        z_start_n = wunsch_rente_real * ((1.0 + makro.dynamik_entnahme_pa) ** anspar_j)
+        z_ende_n = wunsch_rente_real * ((1.0 + makro.dynamik_entnahme_pa) ** (anspar_j + entn_j_eff))
+        ziel_kpi_val = f"{_fmt_eur(z_start_n)} → {_fmt_eur(z_ende_n)}/M."
+        ziel_kpi_sub = f"{ausz_kurz_txt} ({_fmt_eur(wunsch_rente_real)}/M. real)"
 
     ges_best = d_best["gesamt_netto"]
     faktor_best = (ges_best / eig_tot) if eig_tot > 1e-6 else 0.0
 
     _render_kpi_grid([
         (
-            "Eckdaten & Zeitraum",
+            "Zeitraum & Lebensalter",
             eckdaten_wert,
             eckdaten_sub,
             False,
         ),
         (
-            f"Rein: Eigene Einzahlungen ({unit_short})",
-            _fmt_eur(eig_tot),
-            f"Sparrate: {_fmt_eur(spar_start)}/M. → Ende {_fmt_eur(spar_ende)}/M. ({anspar_j} J.)",
+            f"Rein: Monatliche Sparrate ({unit_short})",
+            spar_kpi_val,
+            f"Für alle 5 Produkte gleich | Gesamter Eigenaufwand: {_fmt_eur(eig_tot)}",
             False,
         ),
         (
-            f"Rein: Förderung AV / Hybrid ({unit_short})",
-            _fmt_eur(foerd_tot),
-            foerd_sub,
-            False,
-        ),
-        (
-            f"Raus: {med_prefix}Monatsrente ({unit_short})",
-            rente_val_txt,
-            rente_sub_txt,
+            f"Ziel: Gewünschte Monatsrente ({unit_short})",
+            ziel_kpi_val,
+            ziel_kpi_sub,
             False,
         ),
         (
@@ -6861,8 +7101,76 @@ def render_ueberblick_gesamtbilanz_block(
         ),
     ])
 
+    st.markdown("### 1.1 Monatliche Einzahlung und ausgezahlte Netto-Monatsrente nach Produkt")
+    st.markdown(
+        _guide_html(
+            "<b>Auf einen Blick:</b> Links in der Einzahlphase siehst du deine monatliche <b>Eigene Sparrate</b> "
+            "(für alle 5 Produkte identisch) sowie ggf. den staatlichen Zuschlag bei AV-Depot/Hybrid. "
+            "Rechts in der Auszahlphase zeigt jeder Punkt pro Lebensalter die <b>tatsächlich ausgezahlte Netto-Monatsrente je Produkt</b> – "
+            "so erkennst du sofort, welches Produkt deine Wunschrente bis zum Endalter durchhält und welches vorher abbricht."
+        ),
+        unsafe_allow_html=True,
+    )
+
+    nutze_p10 = False
+    hat_p10 = any(cf_map[s].get("yr_ausz_p10") is not None for s in cf_map)
+    if hat_p10:
+        scatter_perc = st.radio(
+            "Pfad für ausgezahlte Monatsrente im Scatterplot",
+            ["p50", "p10"],
+            index=0,
+            horizontal=True,
+            format_func=lambda k: (
+                "Typischer Verlauf (Median, P50)"
+                if k == "p50"
+                else "Stresspfad (10. Perzentil, P10 – schlechteste 10 % der Börsenpfade)"
+            ),
+            key=f"{key_prefix}_scatter_perc",
+            help=(
+                "Median (P50): Zeigt die typische monatliche Netto-Rente über alle simulierten Börsenpfade.\n"
+                "Stresspfad (P10): Zeigt, ab welchem Alter einzelne Produkte in den schlechtesten 10 % der Börsenverläufe ihre Rente kürzen oder auf 0 Euro fallen."
+            ),
+        )
+        nutze_p10 = (scatter_perc == "p10")
+
+    titel_sc_eff = (
+        f"{kontext_titel_scatter} (10. Perzentil – Stresspfad)"
+        if nutze_p10
+        else kontext_titel_scatter
+    )
     st.plotly_chart(
-        plot_rein_raus_gesamtbilanz_plotly(cf_map, kontext_titel, kontext_sub, is_real),
+        plot_monatliche_sparrate_und_rente_scatter_plotly(
+            cf_map=cf_map,
+            x_ages=x_ages,
+            start_alter=start_alter,
+            renten_alter=renten_alter,
+            anspar_j=anspar_j,
+            wunsch_rente_real=wunsch_rente_real,
+            makro=makro,
+            is_real=is_real,
+            kontext_titel=titel_sc_eff,
+            kontext_sub=kontext_sub,
+            kombi_alter=kombi_alter,
+            umschichtung_jahre=umschichtung_jahre,
+            hat_umschichtung=hat_umschichtung,
+            nutze_p10=nutze_p10,
+            mit_etf_ref=mit_etf_ref,
+            produkt_labels=produkt_labels,
+        ),
+        use_container_width=True, config=PLOTLY_CONFIG, theme=None,
+    )
+
+    st.markdown("### 1.2 Gesamtbilanz aller 5 Produkte: Was ging rein → Was geht raus")
+    st.markdown(
+        _guide_html(
+            "<b>Herkunft des Gesamtnutzens:</b> Jeder Balken zerlegt das Endergebnis in <b>Eigene Einzahlungen (blau)</b>, "
+            "<b>Grundzulage (orange)</b>, ggf. <b>Kinderzulage (pink)</b>, <b>Steuererstattungen (violett)</b> und "
+            "<b>Netto-Kapitalertrag (grün)</b>. Die <b>gelbe Raute</b> markiert, wie viel davon als kumulierte Netto-Rente ausgezahlt wurde."
+        ),
+        unsafe_allow_html=True,
+    )
+    st.plotly_chart(
+        plot_rein_raus_gesamtbilanz_plotly(cf_map, kontext_titel_bilanz, kontext_sub, is_real),
         use_container_width=True, config=PLOTLY_CONFIG, theme=None,
     )
 
@@ -6910,8 +7218,8 @@ def render_einzelprodukt_cashflow_block(
     ist_median: bool = False,
 ) -> None:
     """
-    Zeigt im Einzelprodukt-Detailbereich (Abschnitt 3 der ersten 4 Reiter) die 4 fokussierten
-    Cashflow-Kacheln sowie den separaten Vollbreiten-Verlaufschart fuer genau dieses Produkt.
+    Zeigt im Einzelprodukt-Detailbereich (Abschnitt 3.1 aller Hauptreiter) die 4 fokussierten
+    Cashflow-Kacheln (inkl. produktspezifischer Foerderung) sowie den Vollbreiten-Verlaufschart.
     """
     unit_short = "real" if is_real else "nominal"
     med_prefix = "Median " if ist_median else ""
@@ -6936,7 +7244,6 @@ def render_einzelprodukt_cashflow_block(
     r_start = float(aus_slice[0]) if len(aus_slice) > 0 else 0.0
     r_mid = float(aus_slice[len(aus_slice) // 2]) if len(aus_slice) > 0 else 0.0
     r_end = float(aus_slice[-1]) if len(aus_slice) > 0 else 0.0
-    r_avg = float(np.mean(aus_slice)) if len(aus_slice) > 0 else 0.0
 
     if foerd_tot <= 1.0:
         foerd_sub = "Keine staatliche Förderung (reine Eigenleistung)"
@@ -6959,9 +7266,9 @@ def render_einzelprodukt_cashflow_block(
             False,
         ),
         (
-            f"Raus: {med_prefix}Monatsrente im Verlauf ({unit_short})",
-            f"Ø {_fmt_eur(r_avg)}/M.",
-            f"Start: {_fmt_eur(r_start)} → Mitte: {_fmt_eur(r_mid)} → Ende: {_fmt_eur(r_end)} €/M.",
+            f"Raus: {med_prefix}Monatsrente ({unit_short})",
+            f"Start {_fmt_eur(r_start)}/M.",
+            f"Mitte: {_fmt_eur(r_mid)}/M. → Ende: {_fmt_eur(r_end)}/M.",
             False,
         ),
         (
@@ -7270,7 +7577,10 @@ def render_produkt_detailseite(
     ])
 
     st.plotly_chart(
-        plot_einzelprodukt_verlauf_plotly(produkt_name, r, r_etf, jahre_x, det_anspar_j, feste_rendite_pa, is_real),
+        plot_einzelprodukt_verlauf_plotly(
+            produkt_name, r, r_etf, jahre_x, det_anspar_j, feste_rendite_pa, is_real,
+            start_alter=int(renten_alter) - int(det_anspar_j),
+        ),
         use_container_width=True, config=PLOTLY_CONFIG, theme=None,
     )
 
@@ -8098,8 +8408,8 @@ def main() -> None:
             ),
         )
         st.caption(
-            f"Methode B: {int(boot_renten_alter) - int(boot_start_alter)} J. Sparen + "
-            f"{int(boot_end_alter) - int(boot_renten_alter)} J. Rente (Detail-Laufzeiten für Reiter 1 & A unter Punkt 3)."
+            f"Einheitlich für alle Reiter: Alter {boot_start_alter} → {boot_renten_alter} → {boot_end_alter} "
+            f"({int(boot_renten_alter) - int(boot_start_alter)} J. Sparen + {int(boot_end_alter) - int(boot_renten_alter)} J. Rente)."
         )
         st.markdown("---")
         anzahl_kinder = _slider_mit_eingabe(
@@ -8235,42 +8545,8 @@ def main() -> None:
     st.sidebar.markdown("---")
     st.sidebar.markdown("**Experten- & Detail-Einstellungen**")
 
-    with st.sidebar.expander("3. Laufzeiten & Experten-Kalibrierung (Det., A & B)", expanded=False):
-        st.markdown("**Deterministische Laufzeiten (Reiter 1 & 2)**")
-        det_anspar_j = _slider_mit_eingabe(
-            "Anspardauer deterministisch (Jahre)", 1, 75, 41, 1, key="sb_det_anspar",
-            unit="J.",
-            help_text="Anzahl der Einzahljahre im deterministischen Vergleich, im Leibrenten-Reiter und in den Produkt-Dossiers (Startwert: 41 Jahre für Alter 26 bis 67).",
-        )
-        det_entn_j = _slider_mit_eingabe(
-            "Entnahmedauer deterministisch (Jahre)", 1, 65, 28, 1, key="sb_det_entn",
-            unit="J.",
-            help_text="Anzahl der Ruhestandsjahre im deterministischen Vergleich (Startwert: 28 Jahre für Alter 67 bis 95).",
-        )
-        st.markdown("---")
-        st.markdown("**Methode A: Rollierende historische Zeitfenster**")
-        roll_anspar_j = _slider_mit_eingabe(
-            "Anspardauer rollierend (Jahre)", 5, 45, 30, 1, key="sb_roll_anspar",
-            unit="J.",
-            help_text=(
-                "Einzahlungsdauer für Methode A (reale historische MSCI-World-Zeitfenster). "
-                "Hinweis: Anspardauer + Entnahmedauer darf die verfügbare Historie (ca. 51 Jahre) nicht überschreiten."
-            ),
-        )
-        roll_entn_j = _slider_mit_eingabe(
-            "Entnahmedauer rollierend (Jahre)", 5, 40, 15, 1, key="sb_roll_entn",
-            unit="J.",
-            help_text="Auszahlungsdauer für Methode A (Startwert: 30 J. Anspar + 15 J. Entnahme = 45 Jahre, ergibt ca. 75–80 reale historische Startmonate).",
-        )
-        roll_step_m = st.selectbox(
-            "Schrittweite der Startmonate (Monate)", [1, 3, 6, 12], index=0,
-            help=(
-                "Zeitlicher Abstand zwischen den historischen Startzeitpunkten in Methode A. "
-                "1 Monat = jeder einzelne historische Monat (maximale Genauigkeit); 3/6/12 Monate = schnellere Berechnung bei geringerer Überlappung."
-            ),
-        )
-        st.markdown("---")
-        st.markdown("**Methode B: Bootstrap-Kalibrierung**")
+    with st.sidebar.expander("3. Block-Bootstrap: Experten-Kalibrierung", expanded=False):
+        st.caption("Feineinstellung der kapitalmarktrealistischen Marktsimulation (Reiter 3 & Sparratenrechner).")
         boot_n_pfade = _slider_mit_eingabe(
             "Anzahl der Bootstrap-Pfade", 50, 1000, 150, 25, key="sb_boot_n_pfade",
             exact_step=10, unit="Pfade",
@@ -8414,7 +8690,7 @@ def main() -> None:
             ),
         )
 
-    with st.sidebar.expander("5. Portfolio-Gewichtung & Umschichtung (Methoden A & B)", expanded=False):
+    with st.sidebar.expander("5. Portfolio-Gewichtung & Umschichtung (Block-Bootstrap)", expanded=False):
         aktien_einzahl_pct = _slider_mit_eingabe(
             "Aktienquote MSCI World Einzahlphase (%)", 0, 100, 100, 5, key="sb_aktien_ein",
             exact_step=1, unit="%",
@@ -8767,11 +9043,6 @@ def main() -> None:
     # --- SNAPSHOT DER SEITENLEISTEN-PARAMETER (AUTOMATISCH VS. MANUELL) ---
     draft_cfg: Dict[str, Any] = {
         "det_rendite_pct": float(det_rendite_pct),
-        "det_anspar_j": int(det_anspar_j),
-        "det_entn_j": int(det_entn_j),
-        "roll_anspar_j": int(roll_anspar_j),
-        "roll_entn_j": int(roll_entn_j),
-        "roll_step_m": int(roll_step_m),
         "boot_renten_alter": int(boot_renten_alter),
         "boot_start_alter": int(boot_start_alter),
         "boot_end_alter": int(boot_end_alter),
@@ -8855,15 +9126,15 @@ def main() -> None:
         "upload_sig": (upload_file.name, int(upload_file.size)) if upload_file is not None else None,
     }
 
-    if "applied_cfg_v20" not in st.session_state:
-        st.session_state["applied_cfg_v20"] = draft_cfg.copy()
+    if "applied_cfg_v21" not in st.session_state:
+        st.session_state["applied_cfg_v21"] = draft_cfg.copy()
 
     ist_manuell = update_mode.startswith("Manuell")
     if not ist_manuell:
-        st.session_state["applied_cfg_v20"] = draft_cfg.copy()
+        st.session_state["applied_cfg_v21"] = draft_cfg.copy()
         hat_offene_aenderungen = False
     else:
-        hat_offene_aenderungen = (draft_cfg != st.session_state["applied_cfg_v20"])
+        hat_offene_aenderungen = (draft_cfg != st.session_state["applied_cfg_v21"])
         with sb_apply_slot.container():
             if st.button(
                 "Änderungen übernehmen & neu berechnen",
@@ -8872,7 +9143,7 @@ def main() -> None:
                 use_container_width=True,
                 disabled=not hat_offene_aenderungen,
             ):
-                st.session_state["applied_cfg_v20"] = draft_cfg.copy()
+                st.session_state["applied_cfg_v21"] = draft_cfg.copy()
                 st.rerun()
             if hat_offene_aenderungen:
                 st.caption("Offene Parameter-Änderungen – klicke oben zum Aktualisieren.")
@@ -8885,21 +9156,18 @@ def main() -> None:
                 key="sb_apply_bottom",
                 use_container_width=True,
             ):
-                st.session_state["applied_cfg_v20"] = draft_cfg.copy()
+                st.session_state["applied_cfg_v21"] = draft_cfg.copy()
                 st.rerun()
 
-    cfg = st.session_state["applied_cfg_v20"]
+    cfg = st.session_state["applied_cfg_v21"]
 
     # Aktive (uebernommene) Simulationsvariablen aus cfg entpacken
     det_rendite_pct = cfg["det_rendite_pct"]
-    det_anspar_j = cfg["det_anspar_j"]
-    det_entn_j = cfg["det_entn_j"]
-    roll_anspar_j = cfg["roll_anspar_j"]
-    roll_entn_j = cfg["roll_entn_j"]
-    roll_step_m = cfg["roll_step_m"]
     boot_renten_alter = cfg["boot_renten_alter"]
     boot_start_alter = cfg["boot_start_alter"]
     boot_end_alter = cfg["boot_end_alter"]
+    det_anspar_j = max(1, int(boot_renten_alter) - int(boot_start_alter))
+    det_entn_j = max(5, int(boot_end_alter) - int(boot_renten_alter))
     boot_n_pfade = cfg["boot_n_pfade"]
     boot_stationaer = cfg["boot_stationaer"]
     boot_regime_kopplung = cfg["boot_regime_kopplung"]
@@ -9147,12 +9415,12 @@ def main() -> None:
             unsafe_allow_html=True,
         )
         if cm_2.button("Änderungen übernehmen", type="primary", key="main_apply_btn", use_container_width=True):
-            st.session_state["applied_cfg_v20"] = draft_cfg.copy()
+            st.session_state["applied_cfg_v21"] = draft_cfg.copy()
             st.rerun()
 
     c_head1, c_head2 = st.columns([2.4, 1.2])
     c_head1.caption(
-        f"Historische Datenbasis (Methoden A und B): {quellen_name} ({meta['min_datum']} bis {meta['max_datum']}, "
+        f"Historische Datenbasis (Block-Bootstrap): {quellen_name} ({meta['min_datum']} bis {meta['max_datum']}, "
         f"Jahresrendite Kursindex: {meta['cagr_kurs_pct']:.2f} Prozent, mit Basis-Dividenden: {meta['cagr_pct']:.2f} Prozent)"
     )
     darstellung = c_head2.radio(
@@ -9200,28 +9468,26 @@ def main() -> None:
 
     with st.expander("Schnell-Orientierung: Welcher Reiter beantwortet welche Frage? & Grundkonzepte in 60 Sekunden", expanded=False):
         render_doc_table(
-            ["Reiter", "Kernfrage, die dieser Reiter beantwortet", "Wann besonders hilfreich?"],
+            ["Reiter", "Kernfrage, die dieser Reiter beantwortet", "Aufbau (einheitlich in Reitern 1–3)"],
             [
-                ("1. Deterministisch und Sensitivität", "Welches Produkt liegt bei fester Rendite (z. B. 7 % p.a.) vorn – und welche Stellschraube entscheidet?", "Ideal zum Einstieg, um Steuern, Zulagen, Kinderzulage und Produktkosten ohne Börsenzufall sauber zu vergleichen."),
-                ("2. Leibrente vs. Entnahmeplan", "Lohnt sich eine lebenslang garantierte Rente (oder Kombi ab 75 / Teil-Verrentung) gegenüber flexiblem Entsparen?", "Wenn du wissen willst, ab welchem Sterbealter (Break-even) die ewige Rente gewinnt und was Sicherheit an Nachlass kostet."),
-                ("3. Methode A: Rollierende Startmonate", "Wie hätten sich alle 5 Produkte in echten historischen Börsenphasen (1972–2023) geschlagen?", "Praxistest ohne Zufallsgenerator anhand realer Krisen (Ölkrise, Dotcom, 2008)."),
-                ("4. Methode B: Block-Bootstrap", "Wie robust ist mein Plan über ein ganzes Leben (z. B. Alter 26 bis 100) inkl. Crash- und Langlebigkeitsrisiko?", "Realistischster Stresstest über 150+ simulierte Zukunftspfade mit Währungs- und Inflationszyklen."),
-                ("5. Sparraten- und Rentenrechner", "Wie viel muss ich monatlich sparen für meine Wunschrente – bzw. welche Rente ist bei meiner Sparrate sicher?", "Konkrete Handlungsplanung (inkl. Risiko-Nutzen-Check zwischen Entnahmeplan und Leibrente)."),
-                ("6. Produkt-Dossiers & 7. Methodik", "Wie funktioniert jedes einzelne Produkt steuerlich im Detail – und welche Annahmen stecken dahinter?", "Nachschlagewerk mit Live-Rechenbeispielen (Vorabpauschale, 12/62-Regel, Ertragsanteil, HARF22)."),
+                ("1. Deterministisch und Sensitivität", "Welches Produkt liegt bei fester Rendite (z. B. 7 % p.a.) vorn – und welche Stellschraube entscheidet?", "1. Überblick (Sparrate & Rente je Produkt + Gesamtbilanz) → 2. Produktvergleich (Kapitalstock, Steuern & Kosten) → 3. Einzelprodukt & Tornado."),
+                ("2. Leibrente vs. Entnahmeplan", "Lohnt sich eine lebenslang garantierte Rente (oder Kombi ab 75 / Teil-Verrentung) gegenüber flexiblem Entsparen?", "1. Überblick bis Alter 105 (Sparrate & Leibrente je Produkt + Gesamtbilanz) → 2. Produktvergleich (Kapitalstock & kum. Auszahlungen) → 3. Einzelprodukt (Break-even & Teil-Verrentung)."),
+                ("3. Block-Bootstrap (Marktsimulation)", "Wie robust ist mein Plan über mein ganzes Lebensalter (z. B. 26 bis 100) inkl. Crash- und Langlebigkeitsrisiko?", "1. Überblick (Sparrate & Rente je Produkt P50/P10 + Gesamtbilanz) → 2. Produktvergleich (Kapitalstock, Schwankung & Pleiterisiko) → 3. Einzelprodukt (Zahlungsströme & Fan-Chart)."),
+                ("4. Sparraten- und Rentenrechner", "Wie viel muss ich monatlich sparen für meine Wunschrente – bzw. welche Rente ist bei meiner Sparrate sicher?", "Vorwärts-/Rückwärtsrechnung über Lebensalter inkl. Umschichtungsphase + Risiko-Nutzen-Check (Entnahmeplan vs. Leibrente)."),
+                ("5. Produkt-Dossiers & 6. Methodik", "Wie funktioniert jedes Produkt steuerlich im Detail – und welche Annahmen stecken hinter dem Modell?", "Nachschlagewerk mit Live-Rechenbeispielen (Vorabpauschale, 12/62-Regel, Ertragsanteil, Kinderzulage, HARF22)."),
             ],
-            col_widths=["23%", "41%", "36%"],
+            col_widths=["23%", "39%", "38%"],
         )
         _render_auszahlungs_konzeptkarten(int(boot_renten_alter), int(kombi_verrent_alter))
 
-    # --- HAUPTREITER ---
-    tab_det, tab_lr, tab_roll, tab_boot, tab_calc, tab_prod, tab_docs = st.tabs([
-        "Deterministisch und Sensitivität",
-        "Leibrente vs. Entnahmeplan",
-        "Methode A: Rollierende Startmonate",
-        "Methode B: Block-Bootstrap",
-        "Sparraten- und Rentenrechner",
-        "Produkt-Dossiers",
-        "Methodik und Limitationen",
+    # --- HAUPTREITER (6 EINHEITLICHE REITER – METHODE A TEMPORAER PAUSIERT FUER DURCHGAENGIGE ALTERS-ACHSEN) ---
+    tab_det, tab_lr, tab_boot, tab_calc, tab_prod, tab_docs = st.tabs([
+        "1. Deterministisch und Sensitivität",
+        "2. Leibrente vs. Entnahmeplan",
+        "3. Block-Bootstrap (Marktsimulation)",
+        "4. Sparraten- und Rentenrechner",
+        "5. Produkt-Dossiers",
+        "6. Methodik und Limitationen",
     ])
 
     det_override_spar = st.session_state.get("det_override_spar", None)
@@ -9246,17 +9512,6 @@ def main() -> None:
     else:
         det_res_dossiers, det_jahre_x_dossiers = det_res, det_jahre_x
 
-    try:
-        roll_data = _c_roll(
-            kurse_m, roll_anspar_j, roll_entn_j, int(roll_step_m),
-            float(start_budget_real), float(ziel_entnahme_real), int(boot_renten_alter),
-            makro, steuer, kosten, allokation, auszahlung,
-        )
-        roll_error = None
-    except ValueError as exc:
-        roll_data = None
-        roll_error = str(exc)
-
     boot_data = _c_boot(
         kurse_m, int(boot_start_alter), int(boot_renten_alter), int(boot_end_alter),
         int(boot_n_pfade), int(boot_block_m), float(start_budget_real), float(ziel_entnahme_real),
@@ -9276,7 +9531,7 @@ def main() -> None:
                 f'<div class="step-card"><div class="step-title">Aktive Werte aus dem deterministischen Zielrechner (gilt für diesen gesamten Reiter)</div>'
                 f'Sparrate: <b>{_fmt_eur(det_spar_tab1)}/Monat (real)</b> · Wunschrente: <b>{_fmt_eur(det_rente_tab1)}/Monat (real)</b>'
                 + (f' · Grundlage: <b>{det_override_info}</b>' if det_override_info else '')
-                + f'<br><span style="color:#94A3B8;font-size:0.84rem;">Seitenleiste unverändert: {_fmt_eur(start_budget_real)} Sparrate / {_fmt_eur(ziel_entnahme_real)} Rente (Methoden A, B & Dossiers nutzen weiter die Seitenleiste).</span></div>',
+                + f'<br><span style="color:#94A3B8;font-size:0.84rem;">Seitenleiste unverändert: {_fmt_eur(start_budget_real)} Sparrate / {_fmt_eur(ziel_entnahme_real)} Rente (Block-Bootstrap & Dossiers nutzen weiter die Seitenleiste).</span></div>',
                 unsafe_allow_html=True,
             )
             with c_ov2:
@@ -9449,62 +9704,65 @@ def main() -> None:
         )
 
         # ---------------------------------------------------------------------
-        # ABSCHNITT 1: UEBERBLICK & GESAMTBILANZ (WAS GING REIN -> WAS GEHT RAUS)
+        # ABSCHNITT 1: AUF EINEN BLICK (SPARRATEN, RENTEN NACH PRODUKT & BILANZ)
         # ---------------------------------------------------------------------
-        st.header(f"1. Überblick: Was ging rein – Was geht raus ({darstellung})")
-        st.markdown(
-            _guide_html(
-                "<b>So liest du den Überblick:</b> Die Kacheln fassen Zeitraum, eigene Einzahlungen, staatliche Förderung "
-                "(Grund- und ggf. Kinderzulage plus Steuererstattungen), monatliche Rente und den Gesamtnutzen zusammen. "
-                "Der Balken darunter zeigt für alle 5 Produkte, wie viel aus eigener Tasche, vom Staat und aus dem Kapitalmarkt stammt "
-                "(<b>gelbe Raute</b> = kumulierte Netto-Rente; <b>Faktor rechts</b> = Gesamtnutzen geteilt durch eigene Einzahlungen)."
-            ),
-            unsafe_allow_html=True,
-        )
+        st.header(f"1. Auf einen Blick: Einzahlungen, Monatsrente & Gesamtbilanz ({darstellung})")
         cf_det_map = _baue_cf_map_aus_det(det_res, is_real)
-        det_yr_axis = np.arange(1, det_anspar_j + det_entn_j + 1, dtype=float)
+        det_alter_axis = np.arange(int(boot_start_alter) + 1, int(boot_end_alter) + 1, dtype=float)
         render_ueberblick_gesamtbilanz_block(
             cf_map=cf_det_map,
+            x_ages=det_alter_axis,
+            start_alter=int(boot_start_alter),
+            renten_alter=int(boot_renten_alter),
             anspar_j=det_anspar_j,
-            kontext_titel="Gesamtbilanz aller 5 Produkte: Was ging rein → Was geht raus",
+            wunsch_rente_real=det_rente_tab1,
+            makro=makro,
+            kontext_titel_scatter="Deterministisch: Monatliche Sparrate & ausgezahlte Netto-Rente nach Produkt",
+            kontext_titel_bilanz="Deterministisch: Gesamtbilanz aller 5 Produkte (Was ging rein → Was geht raus)",
             kontext_sub=(
-                f"Feste Rendite {_fmt_num(det_rendite_pct, 2)} % p.a. | {det_anspar_j} J. Sparen + {det_entn_j} J. Rente | "
+                f"Feste Rendite {_fmt_num(det_rendite_pct, 2)} % p.a. | Alter {boot_start_alter} → {boot_renten_alter} → {boot_end_alter} | "
                 f"{ausz_badge_txt}"
             ),
-            eckdaten_wert=f"{det_anspar_j} J. Sparen / {det_entn_j} J. Rente",
-            eckdaten_sub=f"Feste Rendite {_fmt_num(det_rendite_pct, 2)} % p.a. | Zielrente: {_fmt_eur(det_rente_tab1)}/M. real | {ausz_badge_txt}",
+            eckdaten_wert=f"Alter {boot_start_alter} → {boot_renten_alter} → {boot_end_alter}",
+            eckdaten_sub=f"{det_anspar_j} J. Sparen + {det_entn_j} J. Rente | Feste Rendite {_fmt_num(det_rendite_pct, 2)} % p.a.",
+            ausz_kurz_txt=ausz_badge_txt,
             is_real=is_real,
+            key_prefix="tab1_ov",
             ist_median=False,
+            kombi_alter=int(kombi_verrent_alter) if ausz_modus_code == "kombi" else None,
         )
 
         # ---------------------------------------------------------------------
-        # ABSCHNITT 2: PRODUKTVERGLEICH (ALLE 5 STRATEGIEN)
+        # ABSCHNITT 2: PRODUKTVERGLEICH ALLER 5 STRATEGIEN
         # ---------------------------------------------------------------------
-        st.header(f"2. Produktvergleich: Kapitalverlauf, Steuern & Kosten ({darstellung})")
+        st.header(f"2. Produktvergleich aller 5 Strategien ({darstellung})")
 
-        st.markdown("### 2.1 Entwicklung des Netto-Kapitalstocks über alle Jahre")
+        st.markdown("### 2.1 Entwicklung des Netto-Kapitalstocks im Lebensverlauf")
         st.markdown(
             _guide_html(
-                "<b>Was zeigt diese Grafik?</b> Den sofort verfügbaren <b>Netto-Kapitalstock nach latenten Steuern</b> über die gesamte Laufzeit "
+                "<b>Was zeigt diese Grafik?</b> Den sofort verfügbaren <b>Netto-Kapitalstock nach latenten Steuern</b> über dein gesamtes Lebensalter "
                 "(blau hinterlegt = Einzahlphase, gelb = Auszahlphase). "
-                "Bei aktivem Leibrenten- oder Kombi-Modus fällt der liquide Kapitalstock am Verrentungstag gezielt um den verrenteten Anteil – "
-                "das ist der Kaufpreis für die lebenslange Rente, kein Verlust."
+                "Bei aktivem Leibrenten- oder Kombi-Modus sinkt der liquide Kapitalstock am Verrentungstag planmäßig um den verrenteten Anteil – "
+                "das ist der Kaufpreis für die lebenslange Rente, kein Kursverlust."
             ),
             unsafe_allow_html=True,
         )
         g_key = "gesamt_netto_real" if is_real else "gesamt_netto_nom"
         order_det = sorted(det_res.keys(), key=lambda k: det_res[k][g_key], reverse=True)
         st.plotly_chart(
-            plot_deterministischer_verlauf_plotly(det_res, det_jahre_x, det_anspar_j, det_rendite_pct / 100.0, is_real),
+            plot_deterministischer_verlauf_plotly(
+                det_res, det_jahre_x, det_anspar_j, det_rendite_pct / 100.0, is_real,
+                start_alter=int(boot_start_alter),
+            ),
             use_container_width=True, config=PLOTLY_CONFIG, theme=None,
         )
 
-        st.markdown("### 2.2 Warum unterscheiden sich die Produkte? Steuern und direkte Produktkosten")
+        st.markdown("### 2.2 Steuern und direkte Produktkosten im Vergleich")
         st.markdown(
             _guide_html(
-                "<b>Was zeigt diese Grafik?</b> Alle <b>direkten Kosten</b> (Abschluss-, Beitrags-, Stück- und Auszahlkosten) sowie "
+                "<b>Warum unterscheiden sich die Produkte?</b> Zeigt alle <b>direkten Kosten</b> (Abschluss-, Beitrags-, Stück- und Auszahlkosten) sowie "
                 "<b>Steuern</b> (Vorabpauschale, laufende Zinssteuern, Auszahlungssteuern und latente Reststeuer) je Produkt. "
-                "<i>Hinweis:</i> Prozentuale laufende Gebühren wie ETF-TER, Gamma oder Depotgebühr mindern direkt den Fondskurs und sind deshalb nicht separat als Balken dargestellt."
+                "<i>Hinweis:</i> Prozentuale laufende Gebühren wie ETF-TER, Gamma oder Depotgebühr mindern direkt den Fondskurs."
             ),
             unsafe_allow_html=True,
         )
@@ -9556,28 +9814,28 @@ def main() -> None:
             st.dataframe(pd.DataFrame(det_rows), use_container_width=True, hide_index=True)
 
         # ---------------------------------------------------------------------
-        # ABSCHNITT 3: EINZELPRODUKT-TIEFENANALYSE & TORNADO-CHECK
+        # ABSCHNITT 3: EINZELPRODUKT-DETAILBLICK (1 GEMEINSAMES DROPDOWN)
         # ---------------------------------------------------------------------
-        st.header(f"3. Detailblick: Zahlungsströme im Verlauf & Sensitivität ({darstellung})")
+        st.header(f"3. Einzelprodukt-Detailblick: Zahlungsströme & Sensitivität ({darstellung})")
         det_detail_prod = st.selectbox(
-            "Produkt für den monatlichen Zahlungsstrom-Verlauf wählen",
+            "Produkt für den Einzelprodukt-Detailblick wählen",
             STRATEGIEN_REIHENFOLGE,
             index=0,
             key="det_detail_prod_v19",
-            help="Zeigt für genau dieses Produkt Jahr für Jahr, wie viel monatlich eingezahlt wurde (inkl. Grund-/Kinderzulage & Steuererstattungen) und wie hoch die monatliche Netto-Rente im Ruhestand ist.",
+            help="Zeigt für genau dieses Produkt zuerst die genaue Aufteilung der monatlichen Einzahlungen (inkl. Grund-/Kinderzulage & Steuererstattungen) und Rente über das Lebensalter sowie darunter die größten Einflussfaktoren (Tornado).",
         )
 
-        st.markdown(f"### 3.1 Monatliche Einzahlungen, Förderung und Rente im Verlauf ({det_detail_prod})")
+        st.markdown(f"### 3.1 Monatliche Einzahlungen, Förderung und Rente im Lebensverlauf ({det_detail_prod})")
         render_einzelprodukt_cashflow_block(
             fd=cf_det_map[det_detail_prod],
             fokus_produkt=det_detail_prod,
-            x_years=det_yr_axis,
-            split_x=float(det_anspar_j) + 0.5,
+            x_years=det_alter_axis,
+            split_x=float(boot_renten_alter) + 0.5,
             anspar_j=det_anspar_j,
-            x_title="Simulationsjahr (1 = erstes Sparjahr)",
-            kontext_titel="Zahlungsströme im Verlauf (Rein vs. Raus)",
+            x_title="Lebensalter (Jahre)",
+            kontext_titel="Zahlungsströme im Lebensverlauf (Rein vs. Raus)",
             kontext_sub=(
-                f"Feste Rendite {_fmt_num(det_rendite_pct, 2)} % p.a. | {det_anspar_j} J. Einzahlung + {det_entn_j} J. Auszahlung | "
+                f"Feste Rendite {_fmt_num(det_rendite_pct, 2)} % p.a. | Alter {boot_start_alter} → {boot_renten_alter} → {boot_end_alter} | "
                 f"{ausz_badge_txt}"
             ),
             is_real=is_real,
@@ -9588,8 +9846,7 @@ def main() -> None:
         st.markdown(
             _guide_html(
                 "<b>Wie liest man ein Tornado-Diagramm?</b> Jede Variable (Rendite, Steuersatz, Gebühr …) wird einzeln auf einen "
-                "<b>niedrigeren Wert (blau)</b> und einen <b>höheren Wert (petrol)</b> gesetzt. Je breiter der Balken, desto stärker reagiert das Ergebnis. "
-                "Du kannst hier zwischen der Analyse eines einzelnen Produkts und dem direkten Duell zweier Produkte (A minus B) umschalten."
+                "<b>niedrigeren Wert (blau)</b> und einen <b>höheren Wert (petrol)</b> gesetzt. Je breiter der Balken, desto stärker reagiert das Ergebnis."
             ),
             unsafe_allow_html=True,
         )
@@ -9663,7 +9920,7 @@ def main() -> None:
 
         c_lp1, c_lp2 = st.columns([2.2, 1.2])
         lr_prod_modus = c_lp1.radio(
-            "Verrentungsmodell für den Produktvergleich",
+            "Verrentungsmodell für diesen Reiter",
             ["leibrente", "kombi"],
             index=1 if ausz_modus_code == "kombi" else 0,
             format_func=lambda k: (
@@ -9674,7 +9931,7 @@ def main() -> None:
             horizontal=True,
             key="det_lr_prod_modus",
             help=(
-                "Wählt, welches Verrentungskonzept im Produktvergleich unten gerechnet wird:\n"
+                "Wählt, welches Verrentungskonzept in diesem Reiter verglichen wird:\n"
                 "• Sofortige Leibrente: Verrentung direkt zum Renteneintritt (sofort 0 % Börsenrisiko auf den verrenteten Teil).\n"
                 "• Kombi-Rente: Erst flexibler Entnahmeplan am Aktienmarkt, danach späte Verrentung (höherer Rentenfaktor und günstigerer Ertragsanteil nach § 22 EStG)."
             ),
@@ -9683,7 +9940,7 @@ def main() -> None:
             "Freies ETF-Depot als Entnahmeplan-Referenz zeigen",
             value=True,
             key="det_lr_prod_etf_ref",
-            help="Blendet das freie ETF-Depot (ohne integrierte Leibrente, reiner Kapitalverzehr) als Vergleichslinie im Performance-Chart ein.",
+            help="Blendet das freie ETF-Depot (ohne integrierte Leibrente, reiner Kapitalverzehr) als Vergleichslinie in den Produktvergleichs-Grafiken ein.",
         )
 
         with st.expander("Vertiefung: Formel, Steuern (§ 22 EStG) und Kapitalanlage je Produkt bei Verrentung", expanded=False):
@@ -9730,50 +9987,53 @@ def main() -> None:
         )
 
         # ---------------------------------------------------------------------
-        # ABSCHNITT 1: UEBERBLICK & GESAMTBILANZ (LEIBRENTE / KOMBI BIS 105)
+        # ABSCHNITT 1: AUF EINEN BLICK (SPARRATEN, LEIBRENTE NACH PRODUKT & BILANZ)
         # ---------------------------------------------------------------------
         cf_lr_map = _baue_cf_map_aus_det(prod_cmp["strategien"], is_real)
+        lr_alter_axis = np.arange(
+            int(prod_cmp["start_alter_eff"]) + 1,
+            int(prod_cmp["max_alter"]) + 1,
+            dtype=float,
+        )
         lr_mod_kurz = (
             f"Leibrente ab Alter {boot_renten_alter}"
             if lr_prod_modus == "leibrente"
-            else f"Kombi-Rente (ab Alter {kombi_verrent_alter})"
+            else f"Kombi-Rente ab Alter {kombi_verrent_alter}"
         )
+        lr_lbl_map = {s: _leibrente_prod_label(s, prod_cmp["modus"], prod_cmp["kombi_alter"]) for s in STRATEGIEN_REIHENFOLGE}
 
-        st.header(f"1. Überblick: Was ging rein – Was geht raus ({lr_mod_kurz} bis Alter 105, {darstellung})")
+        st.header(f"1. Auf einen Blick: Einzahlungen, Monatsrente & Gesamtbilanz ({lr_mod_kurz}, {darstellung})")
         render_ueberblick_gesamtbilanz_block(
             cf_map=cf_lr_map,
+            x_ages=lr_alter_axis,
+            start_alter=int(prod_cmp["start_alter_eff"]),
+            renten_alter=int(prod_cmp["renten_alter"]),
             anspar_j=int(prod_cmp["anspar_jahre"]),
-            kontext_titel=f"Gesamtbilanz bis Alter 105 ({lr_mod_kurz}): Was ging rein → Was geht raus",
+            wunsch_rente_real=det_rente_tab1,
+            makro=makro,
+            kontext_titel_scatter=f"Leibrenten-Vergleich ({lr_mod_kurz}): Monatliche Sparrate & ausgezahlte Netto-Rente bis Alter 105",
+            kontext_titel_bilanz=f"Leibrenten-Vergleich ({lr_mod_kurz}): Gesamtbilanz bis Alter 105 (Was ging rein → Was geht raus)",
             kontext_sub=(
                 f"Feste Rendite {_fmt_num(det_rendite_pct, 2)} % p.a. | Verrentungsquote: {verrentungsquote_pct} % | "
                 f"Rentendynamik: {_fmt_num(leibrente_dyn_pct, 2)} % p.a."
             ),
-            eckdaten_wert=f"Alter {prod_cmp['start_alter_eff']} → {prod_cmp['renten_alter']} → 105",
-            eckdaten_sub=f"{lr_mod_kurz} | {verrentungsquote_pct} % Quote | Dynamik {_fmt_num(leibrente_dyn_pct, 1)} % p.a.",
+            eckdaten_wert=f"Alter {prod_cmp['start_alter_eff']} → {prod_cmp['renten_alter']} → {prod_cmp['max_alter']}",
+            eckdaten_sub=f"{prod_cmp['anspar_jahre']} J. Sparen + {int(prod_cmp['max_alter']) - int(prod_cmp['renten_alter'])} J. Rente | {_fmt_num(det_rendite_pct, 2)} % p.a.",
+            ausz_kurz_txt=f"{lr_mod_kurz}, {verrentungsquote_pct} % Quote, +{leibrente_dyn_pct:.1f} % Dynamik".replace(".", ","),
             is_real=is_real,
+            key_prefix="tab2_lr_ov",
             ist_median=False,
+            kombi_alter=int(prod_cmp["kombi_alter"]) if lr_prod_modus == "kombi" else None,
+            mit_etf_ref=lr_mit_etf_ref,
+            produkt_labels=lr_lbl_map,
         )
 
         # ---------------------------------------------------------------------
-        # ABSCHNITT 2: PRODUKTVERGLEICH BEI VERRENTUNG (ALLE 5 STRATEGIEN)
+        # ABSCHNITT 2: PRODUKTVERGLEICH ALLER 5 STRATEGIEN
         # ---------------------------------------------------------------------
-        st.header(f"2. Produktvergleich: Rentenhöhe und Kapitalstock bei Verrentung ({darstellung})")
+        st.header(f"2. Produktvergleich aller 5 Strategien bei Verrentung bis Alter 105 ({darstellung})")
 
-        st.markdown("### 2.1 Kumulierte Auszahlungen und Monatsrente aller Produkte im Lebensverlauf")
-        st.markdown(
-            _guide_html(
-                "<b>Links</b> siehst du die Summe aller erhaltenen Netto-Renten bis zum jeweiligen Alter. "
-                "<b>Rechts</b> siehst du die laufende <b>Monatsrente</b> – inklusive des typischen Sprungs beim Wechsel in die Leibrente "
-                "(im Kombi-Modus ab Alter " + str(kombi_verrent_alter) + ") und der laufenden Rentendynamik."
-            ),
-            unsafe_allow_html=True,
-        )
-        st.plotly_chart(
-            plot_leibrente_produktvergleich_plotly(prod_cmp, is_real, mit_etf_ref=lr_mit_etf_ref),
-            use_container_width=True, config=PLOTLY_CONFIG, theme=None,
-        )
-
-        st.markdown("### 2.2 Verlauf des liquiden Netto-Kapitalstocks (Warum fällt die Kurve am Verrentungstag?)")
+        st.markdown("### 2.1 Verlauf des liquiden Netto-Kapitalstocks im Lebensverlauf")
         st.markdown(
             _guide_html(
                 "<b>Wichtiges Verständnis:</b> Der plötzliche Rückgang am Verrentungstag ist <b>kein Crash</b>, sondern der Tausch "
@@ -9787,7 +10047,20 @@ def main() -> None:
             use_container_width=True, config=PLOTLY_CONFIG, theme=None,
         )
 
-        with st.expander(f"Kennzahlen-Tabelle aller 5 Produkte ({lr_mod_kurz}, {darstellung})", expanded=False):
+        st.markdown("### 2.2 Kumulierte Netto-Auszahlungen bis Alter 105 im Produktvergleich")
+        st.markdown(
+            _guide_html(
+                "<b>Summe aller Rentenzahlungen:</b> Zeigt, wie viel Netto-Rente jedes Produkt insgesamt bis zum jeweiligen Lebensalter "
+                "auf dein Konto überwiesen hat (ohne Restkapital/Nachlass)."
+            ),
+            unsafe_allow_html=True,
+        )
+        st.plotly_chart(
+            plot_leibrente_kum_auszahlungen_plotly(prod_cmp, is_real, mit_etf_ref=lr_mit_etf_ref),
+            use_container_width=True, config=PLOTLY_CONFIG, theme=None,
+        )
+
+        with st.expander(f"Vollständige Kennzahlen-Tabelle aller 5 Produkte ({lr_mod_kurz}, {darstellung})", expanded=False):
             prod_cmp_rows = []
             sd_all = prod_cmp["strategien"]
             for s in STRATEGIEN_REIHENFOLGE:
@@ -9804,9 +10077,9 @@ def main() -> None:
             st.dataframe(pd.DataFrame(prod_cmp_rows), use_container_width=True, hide_index=True)
 
         # ---------------------------------------------------------------------
-        # ABSCHNITT 3: EINZELPRODUKT-CHECK (BREAK-EVEN & TEIL-VERRENTUNG)
+        # ABSCHNITT 3: EINZELPRODUKT-DETAILBLICK (1 GEMEINSAMES DROPDOWN)
         # ---------------------------------------------------------------------
-        st.header(f"3. Einzelprodukt-Check: Wann lohnt sich Leibrente oder Kombi-Rente? ({darstellung})")
+        st.header(f"3. Einzelprodukt-Detailblick: Zahlungsströme, Break-even & Teil-Verrentung ({darstellung})")
         verrentbare_produkte = [
             "Schicht 3 Nettopolice",
             "Altersvorsorgedepot komplett",
@@ -9814,16 +10087,34 @@ def main() -> None:
             "HARF22 Bruttopolice",
         ]
         lr_cmp_prod = st.selectbox(
-            "Verrentbares Produkt für Break-even & Teil-Verrentung wählen",
+            "Verrentbares Produkt für den Einzelprodukt-Detailblick wählen",
             verrentbare_produkte,
             index=0,
             key="det_lr_cmp_prod",
             help=(
-                "Vergleicht für genau dieses Produkt alle drei Auszahlungswege (Entnahmeplan, sofortige Leibrente und Kombi-Rente) "
-                "nach Lebensalter inklusive Break-even-Alter, Sterbetafel-Erwartungswert und Teil-Verrentungs-Trade-off."
+                "Zeigt für genau dieses Produkt zuerst die detaillierten Zahlungsströme (Einzahlungen, Förderung & Rente) und darunter "
+                "den Break-even-Vergleich (Entnahmeplan vs. Leibrente vs. Kombi-Rente) inklusive Teil-Verrentung (0–100 %)."
             ),
         )
 
+        st.markdown(f"### 3.1 Monatliche Einzahlungen, Förderung und Rente im Lebensverlauf ({lr_cmp_prod})")
+        render_einzelprodukt_cashflow_block(
+            fd=cf_lr_map[lr_cmp_prod],
+            fokus_produkt=lr_cmp_prod,
+            x_years=lr_alter_axis,
+            split_x=float(prod_cmp["renten_alter"]) + 0.5,
+            anspar_j=int(prod_cmp["anspar_jahre"]),
+            x_title="Lebensalter (Jahre)",
+            kontext_titel=f"Zahlungsströme im Lebensverlauf ({lr_mod_kurz})",
+            kontext_sub=(
+                f"Feste Rendite {_fmt_num(det_rendite_pct, 2)} % p.a. | {verrentungsquote_pct} % Quote | "
+                f"Dynamik {_fmt_num(leibrente_dyn_pct, 1)} % p.a."
+            ),
+            is_real=is_real,
+            ist_median=False,
+        )
+
+        st.markdown(f"### 3.2 Break-even & Sterbetafel: Entnahmeplan vs. Leibrente vs. Kombi ({lr_cmp_prod})")
         cmp_data = _c_leibrente_cmp(
             lr_cmp_prod,
             det_rendite_pct / 100.0,
@@ -9878,8 +10169,7 @@ def main() -> None:
             _guide_html(
                 "<b>Break-even einfach erklärt:</b> Links siehst du, ab welchem Alter die <b>Leibrente (petrol)</b> oder "
                 "<b>Kombi-Rente (blau)</b> mehr kumulierte Rente ausgezahlt hat als der <b>Entnahmeplan (gelb)</b>. "
-                "Rechts zählt zusätzlich das <b>vererbbare Kapital bei Tod</b> (freies Restkapital bzw. Rest-Garantiezeit) mit – "
-                "weil der Entnahmeplan bei frühem Tod viel Kapital vererbt, schneidet er dort oft sehr lange besser ab."
+                "Rechts zählt zusätzlich das <b>vererbbare Kapital bei Tod</b> (freies Restkapital bzw. Rest-Garantiezeit) mit."
             ),
             unsafe_allow_html=True,
         )
@@ -9952,204 +10242,13 @@ def main() -> None:
             st.dataframe(tv_disp, use_container_width=True, hide_index=True)
 
     # =========================================================================
-    # REITER 3: METHODE A – ROLLIERENDE STARTMONATE
-    # =========================================================================
-    with tab_roll:
-        st.markdown(
-            _step_html(
-                "Methode A: Reale historische Zeitfenster (MSCI World 1972–2023)",
-                f"Statt einer festen Durchschnittsrendite testet Methode A alle historischen Startmonate nacheinander – "
-                f"inklusive echter Crashs (1973, 2000, 2008).<br>"
-                f"<b>Auszahlungsform:</b> {ausz_txt}<br><b>Umschichtung vor Rente:</b> {plan_txt}",
-            ),
-            unsafe_allow_html=True,
-        )
-
-        if roll_error is not None:
-            st.warning(roll_error)
-        else:
-            st.caption(
-                f"Ausgewertet: {roll_data['n_fenster']} reale historische Fenster zu je {roll_anspar_j + roll_entn_j} Jahren "
-                f"(Startmonate {roll_data['start_min'].strftime('%m/%Y')} bis {roll_data['start_max'].strftime('%m/%Y')})."
-            )
-
-            if ausz_modus_code != "entnahmeplan":
-                v_alt_h = int(boot_renten_alter) if ausz_modus_code == "leibrente" else int(kombi_verrent_alter)
-                st.markdown(
-                    f'<div class="info-panel"><b>Hinweis zum aktiven Leibrenten-/Kombi-Modus ({verrentungsquote_pct} % ab Alter {v_alt_h}):</b> '
-                    'Vollverrentete Produkte zeigen <b>0,0 % Pleitewahrscheinlichkeit</b>, weil die Rente lebenslang läuft; ihr liquider Kapitalstock sinkt am Verrentungstag planmäßig. '
-                    'Bei <b>Hybrid</b> oder <b>Teil-Verrentung (&lt; 100 %)</b> misst die Pleitequote nur, ob der freie ETF-Anteil die Lücke bis zur vollen Wunschrente schließen kann.</div>',
-                    unsafe_allow_html=True,
-                )
-
-            # ABSCHNITT 1: UEBERBLICK & GESAMTBILANZ
-            cf_roll_map = roll_data["cf_real"] if is_real else roll_data["cf_nom"]
-            roll_yr_axis = np.arange(1, roll_anspar_j + roll_entn_j + 1, dtype=float)
-            st.header(f"1. Überblick: Was ging rein – Was geht raus im Median ({darstellung})")
-            render_ueberblick_gesamtbilanz_block(
-                cf_map=cf_roll_map,
-                anspar_j=roll_anspar_j,
-                kontext_titel="Methode A (Rollierend): Gesamtbilanz aller 5 Produkte im Median",
-                kontext_sub=(
-                    f"{roll_data['n_fenster']} reale historische Fenster ({roll_data['start_min'].strftime('%m/%Y')}–{roll_data['start_max'].strftime('%m/%Y')}) | "
-                    f"{ausz_badge_txt}"
-                ),
-                eckdaten_wert=f"{roll_anspar_j} J. Sparen / {roll_entn_j} J. Rente",
-                eckdaten_sub=f"{roll_data['n_fenster']} historische Fenster | Zielrente: {_fmt_eur(ziel_entnahme_real)}/M. real | {ausz_badge_txt}",
-                is_real=is_real,
-                ist_median=True,
-            )
-
-            # ABSCHNITT 2: PRODUKTVERGLEICH (SCHWANKUNG, PLEITERISIKO & KAPITALSTOCK)
-            st.header(f"2. Produktvergleich: Schwankungsbreite, Pleiterisiko & Kapitalstock ({darstellung})")
-
-            st.markdown("### 2.1 Schwankungsbreite des Gesamtnutzens (10. bis 90. Perzentil)")
-            st.markdown(
-                _guide_html(
-                    "<b>So liest du die Balken:</b> Linkes Balkenende = <b>10. Perzentil (Pechpfad</b> – nur 10 % der historischen Zeiträume liefen schlechter). "
-                    "Punkt = <b>Median</b> (typischer Verlauf). Rechtes Ende = <b>90. Perzentil (Glückspfad)</b>."
-                ),
-                unsafe_allow_html=True,
-            )
-            st.plotly_chart(
-                plot_strategie_verteilung_vergleich_plotly(
-                    roll_data["summary_real"] if is_real else roll_data["summary_nom"],
-                    "Methode A (Rollierende Startmonate)", unit_short,
-                ),
-                use_container_width=True, config=PLOTLY_CONFIG, theme=None,
-            )
-
-            st.markdown("### 2.2 Pleitewahrscheinlichkeit in der Auszahlphase")
-            st.markdown(
-                _guide_html(
-                    "<b>Was zeigt diese Kurve?</b> In wie viel Prozent der historischen Zeitfenster das Kapital vorzeitig erschöpft war, "
-                    "bevor die volle Auszahldauer erreicht wurde. Je tiefer die Kurve, desto krisenfester ist das Produkt."
-                ),
-                unsafe_allow_html=True,
-            )
-            st.plotly_chart(
-                plot_pleite_kurve_plotly(
-                    roll_data["pleite_kurve"],
-                    x_label="Jahre seit Rentenbeginn",
-                    titel_haupt="Pleitewahrscheinlichkeit in der Auszahlphase (Methode A)",
-                    titel_unter=f"Anteil erschöpfter historischer Fenster bei {ziel_entnahme_real:,.0f} Euro realer Monatsrente".replace(",", "."),
-                ),
-                use_container_width=True, config=PLOTLY_CONFIG, theme=None,
-            )
-
-            st.markdown("### 2.3 Kapitalstock-Verlauf (umschaltbar: alle 5 Produkte oder Fan-Chart)")
-            roll_kap_ansicht = st.radio(
-                "Kapitalstock-Ansicht wählen (Methode A)",
-                ["Alle 5 Produkte im Vergleich", "Einzelprodukt-Streuung mit Einzelpfaden (Fan-Chart)"],
-                horizontal=True,
-                key="roll_kap_ansicht_v20",
-                help=(
-                    "Alle 5 Produkte: Vergleicht Median-, Stress- (P10) oder Glückspfade aller 5 Strategien direkt in einem Chart.\n"
-                    "Fan-Chart: Zeigt die komplette Bandbreite (Minimum, P10, Median, Mittelwert, P90, Maximum und Einzelpfade) für das unten gewählte Produkt."
-                ),
-            )
-            if roll_kap_ansicht.startswith("Alle 5"):
-                c_rk1, c_rk2 = st.columns([1.8, 1.4])
-                roll_kap_modus = c_rk1.selectbox(
-                    "Angezeigte Perzentil-Kurven (Methode A)",
-                    ["p50", "both", "p10", "p90"],
-                    index=0,
-                    format_func=lambda k: {
-                        "p50": "Median (typischer Verlauf, P50)",
-                        "both": "Median + 10. Perzentil (Stresspfad)",
-                        "p10": "10. Perzentil (Stresspfad)",
-                        "p90": "90. Perzentil (Glückspfad)",
-                    }[k],
-                    key="roll_kap_modus",
-                    help="Wählt, welcher Börsenverlauf (typisch = Median, Pech = P10, Glück = P90) für alle 5 Produkte verglichen wird.",
-                )
-                roll_kap_yskala = c_rk2.selectbox(
-                    "Vertikale Achse (Methode A)",
-                    ["Linear", "Logarithmisch"],
-                    index=0,
-                    key="roll_kap_yskala",
-                    help="Linear zeigt reale Euro-Abstände direkt. Logarithmisch macht prozentuale Unterschiede bei sehr hohen Endvermögen besser lesbar.",
-                )
-                st.plotly_chart(
-                    plot_stochastik_kapitalstock_vergleich_plotly(
-                        roll_data["pfade_real"] if is_real else roll_data["pfade_nom"],
-                        roll_data["jahre_grid"],
-                        split_x=float(roll_anspar_j),
-                        umschichtung_jahre=int(umsch_jahre_vor),
-                        hat_umschichtung=hat_umsch,
-                        kurven_modus_key=roll_kap_modus,
-                        methode_label="Methode A (Rollierende Startmonate)",
-                        wert_typ=unit_short,
-                        x_label="Simulationsjahr (0 = Beginn der Einzahlphase)",
-                        y_skala=roll_kap_yskala,
-                    ),
-                    use_container_width=True, config=PLOTLY_CONFIG, theme=None,
-                )
-            else:
-                c_rf1, c_rf2 = st.columns([1.8, 1.4])
-                strat_roll_fan = c_rf1.selectbox(
-                    "Strategie für Fan-Chart wählen (Methode A)",
-                    STRATEGIEN_REIHENFOLGE,
-                    index=0,
-                    key="roll_fan_strat_v20",
-                    help="Zeigt alle historischen Einzelverläufe sowie Perzentil-Bänder (Min, P10, Median, P90, Max) für diese eine Strategie.",
-                )
-                yskala_roll = c_rf2.selectbox(
-                    "Skalierung der vertikalen Achse im Fan-Chart (Methode A)",
-                    ["Volle Skala (einschließlich Maximum)", "Kernbereich (Zoom bis 95. Perzentil)", "Logarithmisch"],
-                    index=0,
-                    key="roll_fan_yskala_v19",
-                    help="Zoom auf das 95. Perzentil blendet extreme Glücks-Ausreißer aus, damit Median und Stresspfad größer dargestellt werden.",
-                )
-                mat_roll = roll_data["pfade_real"][strat_roll_fan] if is_real else roll_data["pfade_nom"][strat_roll_fan]
-                hat_umsch_strat = hat_umsch and (vers_ablaufmanagement or ("Nettopolice" not in strat_roll_fan and "Bruttopolice" not in strat_roll_fan))
-                st.plotly_chart(
-                    plot_fan_chart_plotly(
-                        mat_roll, roll_data["jahre_grid"], split_x=float(roll_anspar_j),
-                        umschichtung_jahre=int(umsch_jahre_vor), hat_umschichtung=hat_umsch_strat,
-                        strategie=strat_roll_fan, methode_label="Methode A (Rollierende Startmonate)",
-                        wert_typ=unit_short, x_label="Simulationsjahr (0 = Beginn der Einzahlphase)",
-                        y_skala=yskala_roll,
-                    ),
-                    use_container_width=True, config=PLOTLY_CONFIG, theme=None,
-                )
-
-            with st.expander(f"Alle statistischen Kennzahlen als Tabelle anzeigen (Methode A, {darstellung})", expanded=False):
-                st.dataframe(roll_data["summary_real"] if is_real else roll_data["summary_nom"], use_container_width=True, hide_index=True)
-
-            # ABSCHNITT 3: EINZELPRODUKT-ZAHLUNGSSTROEME
-            st.header(f"3. Detailblick: Monatliche Einzahlungen & Rente im Verlauf ({darstellung})")
-            strat_roll = st.selectbox(
-                "Strategie für den monatlichen Zahlungsstrom-Verlauf (Methode A)",
-                STRATEGIEN_REIHENFOLGE,
-                index=0,
-                key="roll_detail_strat_v19",
-                help="Zeigt für diese Strategie die monatlichen Einzahlungen (inkl. Grund-/Kinderzulage & Steuererstattungen) sowie die Median-Nettorente und die rote P10-Stress-Linie.",
-            )
-            render_einzelprodukt_cashflow_block(
-                fd=cf_roll_map[strat_roll],
-                fokus_produkt=strat_roll,
-                x_years=roll_yr_axis,
-                split_x=float(roll_anspar_j) + 0.5,
-                anspar_j=roll_anspar_j,
-                x_title="Simulationsjahr (1 = erstes Sparjahr)",
-                kontext_titel="Methode A: Monatliche Zahlungsströme im Verlauf (Median & P10-Stress)",
-                kontext_sub=(
-                    f"{roll_data['n_fenster']} reale historische Fenster | "
-                    f"Gepunktete rote Linie = 10. Perzentil der Netto-Rente"
-                ),
-                is_real=is_real,
-                ist_median=True,
-            )
-
-    # =========================================================================
-    # REITER 4: METHODE B – BLOCK-BOOTSTRAP
+    # REITER 3: BLOCK-BOOTSTRAP (MARKTSIMULATION UEBER DAS GESAMTE LEBENSALTER)
     # =========================================================================
     with tab_boot:
         diag = boot_data["diagnostik"]
         st.markdown(
             _step_html(
-                f"Methode B: Block-Bootstrap von Alter {boot_start_alter} bis {boot_end_alter} ({int(boot_renten_alter) - int(boot_start_alter)} J. Sparen + {int(boot_end_alter) - int(boot_renten_alter)} J. Rente)",
+                f"Block-Bootstrap von Alter {boot_start_alter} bis {boot_end_alter} ({det_anspar_j} J. Sparen + {det_entn_j} J. Rente)",
                 f"Kombiniert historische 3-Jahres-Börsenblöcke zu <b>{boot_n_pfade} realistischen Lebensverläufen</b> "
                 f"(inkl. konservativer Rendite-Dämpfung, Währungsschwankungen und Inflationszyklen – anpassbar links unter Punkt 3).<br>"
                 f"<b>Auszahlungsform:</b> {ausz_txt}<br><b>Umschichtung vor Rente:</b> {plan_txt}",
@@ -10166,23 +10265,37 @@ def main() -> None:
                 unsafe_allow_html=True,
             )
 
-        # ABSCHNITT 1: UEBERBLICK & GESAMTBILANZ (INKL. AUFKLAPPBARER MARKT-DIAGNOSTIK)
-        st.header(f"1. Überblick: Was ging rein – Was geht raus im Median ({darstellung})")
+        # ---------------------------------------------------------------------
+        # ABSCHNITT 1: AUF EINEN BLICK (SPARRATEN, RENTEN NACH PRODUKT & BILANZ)
+        # ---------------------------------------------------------------------
+        st.header(f"1. Auf einen Blick: Einzahlungen, Monatsrente & Gesamtbilanz ({darstellung})")
         cf_boot_map = boot_data["cf_real"] if is_real else boot_data["cf_nom"]
         boot_anspar_j_eff = int(boot_renten_alter) - int(boot_start_alter)
+        boot_entn_j_eff = int(boot_end_alter) - int(boot_renten_alter)
         boot_alter_axis = np.arange(int(boot_start_alter) + 1, int(boot_end_alter) + 1, dtype=float)
         render_ueberblick_gesamtbilanz_block(
             cf_map=cf_boot_map,
+            x_ages=boot_alter_axis,
+            start_alter=int(boot_start_alter),
+            renten_alter=int(boot_renten_alter),
             anspar_j=boot_anspar_j_eff,
-            kontext_titel="Methode B (Block-Bootstrap): Gesamtbilanz aller 5 Produkte im Median",
+            wunsch_rente_real=float(ziel_entnahme_real),
+            makro=makro,
+            kontext_titel_scatter="Block-Bootstrap: Monatliche Sparrate & ausgezahlte Netto-Rente nach Produkt",
+            kontext_titel_bilanz="Block-Bootstrap: Gesamtbilanz aller 5 Produkte im Median (Was ging rein → Was geht raus)",
             kontext_sub=(
-                f"{boot_n_pfade} simulierte Pfade (Alter {boot_start_alter}→{boot_renten_alter}→{boot_end_alter}) | "
+                f"{boot_n_pfade} simulierte Pfade (Alter {boot_start_alter} → {boot_renten_alter} → {boot_end_alter}) | "
                 f"Median Aktienrendite {_fmt_num(diag['cagr_real_med'], 2)} % real | {ausz_badge_txt}"
             ),
             eckdaten_wert=f"Alter {boot_start_alter} → {boot_renten_alter} → {boot_end_alter}",
-            eckdaten_sub=f"{boot_n_pfade} Pfade | Median {_fmt_num(diag['cagr_real_med'], 2)} % real | Zielrente: {_fmt_eur(ziel_entnahme_real)}/M. real",
+            eckdaten_sub=f"{boot_anspar_j_eff} J. Sparen + {boot_entn_j_eff} J. Rente | {boot_n_pfade} Pfade (Median {_fmt_num(diag['cagr_real_med'], 2)} % real)",
+            ausz_kurz_txt=ausz_badge_txt,
             is_real=is_real,
+            key_prefix="tab3_boot_ov",
             ist_median=True,
+            kombi_alter=int(kombi_verrent_alter) if ausz_modus_code == "kombi" else None,
+            umschichtung_jahre=int(umsch_jahre_vor),
+            hat_umschichtung=hat_umsch,
         )
 
         with st.expander("Markt-Diagnostik der simulierten Bootstrap-Pfade (Rendite, Crashs, Rentenstart-Risiko)", expanded=False):
@@ -10213,27 +10326,66 @@ def main() -> None:
                 ),
             ])
 
-        # ABSCHNITT 2: PRODUKTVERGLEICH (SCHWANKUNG, PLEITERISIKO & KAPITALSTOCK)
-        st.header(f"2. Produktvergleich: Schwankungsbreite, Pleiterisiko & Kapitalstock ({darstellung})")
+        # ---------------------------------------------------------------------
+        # ABSCHNITT 2: PRODUKTVERGLEICH ALLER 5 STRATEGIEN
+        # ---------------------------------------------------------------------
+        st.header(f"2. Produktvergleich aller 5 Strategien ({darstellung})")
 
-        st.markdown("### 2.1 Schwankungsbreite des Gesamtnutzens (10. bis 90. Perzentil)")
+        st.markdown("### 2.1 Entwicklung des Netto-Kapitalstocks im Lebensverlauf (alle 5 Produkte)")
+        c_bk1, c_bk2 = st.columns([1.8, 1.4])
+        boot_kap_modus = c_bk1.selectbox(
+            "Angezeigte Perzentil-Kurven",
+            ["p50", "both", "p10", "p90"],
+            index=0,
+            format_func=lambda k: {
+                "p50": "Median (typischer Verlauf, P50)",
+                "both": "Median + 10. Perzentil (Stresspfad)",
+                "p10": "10. Perzentil (Stresspfad)",
+                "p90": "90. Perzentil (Glückspfad)",
+            }[k],
+            key="boot_kap_modus",
+            help="Wählt, welcher Börsenverlauf (typisch = Median, Pech = P10, Glück = P90) für alle 5 Produkte über dein Lebensalter verglichen wird.",
+        )
+        boot_kap_yskala = c_bk2.selectbox(
+            "Vertikale Achse",
+            ["Linear", "Logarithmisch"],
+            index=0,
+            key="boot_kap_yskala",
+            help="Linear zeigt reale Euro-Abstände direkt. Logarithmisch macht prozentuale Unterschiede bei sehr hohen Endvermögen besser lesbar.",
+        )
+        st.plotly_chart(
+            plot_stochastik_kapitalstock_vergleich_plotly(
+                boot_data["pfade_real"] if is_real else boot_data["pfade_nom"],
+                boot_data["alter_full"],
+                split_x=float(boot_renten_alter),
+                umschichtung_jahre=int(umsch_jahre_vor),
+                hat_umschichtung=hat_umsch,
+                kurven_modus_key=boot_kap_modus,
+                methode_label="Block-Bootstrap",
+                wert_typ=unit_short,
+                x_label="Lebensalter (Jahre)",
+                y_skala=boot_kap_yskala,
+            ),
+            use_container_width=True, config=PLOTLY_CONFIG, theme=None,
+        )
+
+        st.markdown("### 2.2 Schwankungsbreite des Gesamtnutzens (10. bis 90. Perzentil)")
         st.markdown(
             _guide_html(
                 "<b>So liest du die Balken:</b> Linkes Balkenende = <b>10. Perzentil (Pechpfad)</b>, "
-                "Punkt = <b>Median (typischer Verlauf)</b>, rechtes Ende = <b>90. Perzentil (Glückspfad)</b>. "
-                "Ein höherer linker Rand zeigt, welches Produkt selbst in schwierigen Börsenjahrzehnten stabil bleibt."
+                "Punkt = <b>Median (typischer Verlauf)</b>, rechtes Ende = <b>90. Perzentil (Glückspfad)</b>."
             ),
             unsafe_allow_html=True,
         )
         st.plotly_chart(
             plot_strategie_verteilung_vergleich_plotly(
                 boot_data["summary_real"] if is_real else boot_data["summary_nom"],
-                "Methode B (Kalibrierter Block-Bootstrap)", unit_short,
+                "Block-Bootstrap", unit_short,
             ),
             use_container_width=True, config=PLOTLY_CONFIG, theme=None,
         )
 
-        st.markdown("### 2.2 Pleitewahrscheinlichkeit nach Lebensalter")
+        st.markdown("### 2.3 Pleitewahrscheinlichkeit nach Lebensalter")
         st.markdown(
             _guide_html(
                 "<b>Was zeigt diese Kurve?</b> Mit welcher Wahrscheinlichkeit das Kapital bis zu einem bestimmten Lebensalter "
@@ -10245,101 +10397,36 @@ def main() -> None:
             plot_pleite_kurve_plotly(
                 boot_data["pleite_kurve"],
                 x_label="Lebensalter (Jahre)",
-                titel_haupt="Pleitewahrscheinlichkeit nach Lebensalter (Methode B)",
+                titel_haupt="Pleitewahrscheinlichkeit nach Lebensalter (Block-Bootstrap)",
                 titel_unter=f"Auszahlplan bei {ziel_entnahme_real:,.0f} Euro realer Monatsrente ({boot_n_pfade} Block-Bootstrap-Pfade)".replace(",", "."),
             ),
             use_container_width=True, config=PLOTLY_CONFIG, theme=None,
         )
 
-        st.markdown("### 2.3 Kapitalstock-Verlauf (umschaltbar: alle 5 Produkte oder Fan-Chart)")
-        boot_kap_ansicht = st.radio(
-            "Kapitalstock-Ansicht wählen (Methode B)",
-            ["Alle 5 Produkte im Vergleich", "Einzelprodukt-Streuung mit Einzelpfaden (Fan-Chart)"],
-            horizontal=True,
-            key="boot_kap_ansicht_v20",
-            help=(
-                "Alle 5 Produkte: Vergleicht Median-, Stress- (P10) oder Glückspfade aller 5 Strategien direkt über das Lebensalter.\n"
-                "Fan-Chart: Zeigt die komplette Bandbreite (Minimum, P10, Median, Mittelwert, P90, Maximum und Einzelpfade) für eine gewählte Strategie."
-            ),
-        )
-        if boot_kap_ansicht.startswith("Alle 5"):
-            c_bk1, c_bk2 = st.columns([1.8, 1.4])
-            boot_kap_modus = c_bk1.selectbox(
-                "Angezeigte Perzentil-Kurven (Methode B)",
-                ["p50", "both", "p10", "p90"],
-                index=0,
-                format_func=lambda k: {
-                    "p50": "Median (typischer Verlauf, P50)",
-                    "both": "Median + 10. Perzentil (Stresspfad)",
-                    "p10": "10. Perzentil (Stresspfad)",
-                    "p90": "90. Perzentil (Glückspfad)",
-                }[k],
-                key="boot_kap_modus",
-                help="Wählt, welcher Börsenverlauf (typisch = Median, Pech = P10, Glück = P90) für alle 5 Produkte verglichen wird.",
-            )
-            boot_kap_yskala = c_bk2.selectbox(
-                "Vertikale Achse (Methode B)",
-                ["Linear", "Logarithmisch"],
-                index=0,
-                key="boot_kap_yskala",
-                help="Linear zeigt reale Euro-Abstände direkt. Logarithmisch macht prozentuale Unterschiede bei sehr hohen Endvermögen besser lesbar.",
-            )
-            st.plotly_chart(
-                plot_stochastik_kapitalstock_vergleich_plotly(
-                    boot_data["pfade_real"] if is_real else boot_data["pfade_nom"],
-                    boot_data["alter_full"],
-                    split_x=float(boot_renten_alter),
-                    umschichtung_jahre=int(umsch_jahre_vor),
-                    hat_umschichtung=hat_umsch,
-                    kurven_modus_key=boot_kap_modus,
-                    methode_label="Methode B (Block-Bootstrap)",
-                    wert_typ=unit_short,
-                    x_label="Lebensalter (Jahre)",
-                    y_skala=boot_kap_yskala,
-                ),
-                use_container_width=True, config=PLOTLY_CONFIG, theme=None,
-            )
-        else:
-            c_bf1, c_bf2 = st.columns([1.8, 1.4])
-            strat_boot_fan = c_bf1.selectbox(
-                "Strategie für Fan-Chart wählen (Methode B)",
-                STRATEGIEN_REIHENFOLGE,
-                index=0,
-                key="boot_fan_strat_v20",
-                help="Zeigt die gesamte Streuung aller simulierten Bootstrap-Pfade (Min, P10, Median, Mittelwert, P90, Max) für diese eine Strategie.",
-            )
-            yskala_boot = c_bf2.selectbox(
-                "Skalierung der vertikalen Achse im Fan-Chart (Methode B)",
-                ["Kernbereich (Zoom bis 95. Perzentil)", "Volle Skala (einschließlich Maximum)", "Logarithmisch"],
-                index=0,
-                key="boot_fan_yskala_v19",
-                help="Zoom bis zum 95. Perzentil verhindert, dass einzelne extreme Glückspfade den Median nach unten stauchen.",
-            )
-            mat_boot = boot_data["pfade_real"][strat_boot_fan] if is_real else boot_data["pfade_nom"][strat_boot_fan]
-            hat_umsch_boot = hat_umsch and (vers_ablaufmanagement or ("Nettopolice" not in strat_boot_fan and "Bruttopolice" not in strat_boot_fan))
-            st.plotly_chart(
-                plot_fan_chart_plotly(
-                    mat_boot, boot_data["alter_full"], split_x=float(boot_renten_alter),
-                    umschichtung_jahre=int(umsch_jahre_vor), hat_umschichtung=hat_umsch_boot,
-                    strategie=strat_boot_fan, methode_label="Methode B (Block-Bootstrap)",
-                    wert_typ=unit_short, x_label="Lebensalter (Jahre)",
-                    y_skala=yskala_boot,
-                ),
-                use_container_width=True, config=PLOTLY_CONFIG, theme=None,
-            )
-
-        with st.expander(f"Alle statistischen Kennzahlen als Tabelle anzeigen (Methode B, {darstellung})", expanded=False):
+        with st.expander(f"Alle statistischen Kennzahlen als Tabelle anzeigen (Block-Bootstrap, {darstellung})", expanded=False):
             st.dataframe(boot_data["summary_real"] if is_real else boot_data["summary_nom"], use_container_width=True, hide_index=True)
 
-        # ABSCHNITT 3: EINZELPRODUKT-ZAHLUNGSSTROEME
-        st.header(f"3. Detailblick: Monatliche Einzahlungen & Rente im Lebensverlauf ({darstellung})")
-        strat_boot = st.selectbox(
-            "Strategie für den monatlichen Zahlungsstrom-Verlauf (Methode B)",
+        # ---------------------------------------------------------------------
+        # ABSCHNITT 3: EINZELPRODUKT-DETAILBLICK (1 GEMEINSAMES DROPDOWN)
+        # ---------------------------------------------------------------------
+        st.header(f"3. Einzelprodukt-Detailblick: Zahlungsströme & Fan-Chart ({darstellung})")
+        c_b1, c_b2 = st.columns([1.8, 1.4])
+        strat_boot = c_b1.selectbox(
+            "Strategie für den Einzelprodukt-Detailblick wählen",
             STRATEGIEN_REIHENFOLGE,
             index=0,
             key="boot_detail_strat_v19",
-            help="Zeigt über dein gesamtes Lebensalter die monatlichen Einzahlungen (inkl. Grund-/Kinderzulage & Steuererstattungen) sowie die Median-Nettorente und die rote P10-Stress-Linie.",
+            help="Steuert einheitlich beide Detailgrafiken darunter: die monatlichen Zahlungsströme (inkl. Grund-/Kinderzulage, Steuererstattungen & P10-Stress-Linie) und das Fan-Chart aller Bootstrap-Pfade.",
         )
+        yskala_boot = c_b2.selectbox(
+            "Vertikale Achse im Fan-Chart",
+            ["Kernbereich (Zoom bis 95. Perzentil)", "Volle Skala (einschließlich Maximum)", "Logarithmisch"],
+            index=0,
+            key="boot_fan_yskala_v19",
+            help="Zoom bis zum 95. Perzentil verhindert, dass einzelne extreme Glückspfade den Median nach unten stauchen.",
+        )
+
+        st.markdown(f"### 3.1 Monatliche Einzahlungen, Förderung und Rente im Lebensverlauf ({strat_boot})")
         render_einzelprodukt_cashflow_block(
             fd=cf_boot_map[strat_boot],
             fokus_produkt=strat_boot,
@@ -10347,13 +10434,27 @@ def main() -> None:
             split_x=float(boot_renten_alter) + 0.5,
             anspar_j=boot_anspar_j_eff,
             x_title="Lebensalter (Jahre)",
-            kontext_titel="Methode B: Monatliche Zahlungsströme im Lebensverlauf (Median & P10-Stress)",
+            kontext_titel="Block-Bootstrap: Monatliche Zahlungsströme im Lebensverlauf (Median & P10-Stress)",
             kontext_sub=(
-                f"{boot_n_pfade} Bootstrap-Pfade (Alter {boot_start_alter}→{boot_renten_alter}→{boot_end_alter}) | "
+                f"{boot_n_pfade} Bootstrap-Pfade (Alter {boot_start_alter} → {boot_renten_alter} → {boot_end_alter}) | "
                 f"Gepunktete rote Linie = 10. Perzentil der Netto-Rente"
             ),
             is_real=is_real,
             ist_median=True,
+        )
+
+        st.markdown(f"### 3.2 Simulierte Kapitalstock-Zeitreihen im Detail – Fan-Chart ({strat_boot})")
+        mat_boot = boot_data["pfade_real"][strat_boot] if is_real else boot_data["pfade_nom"][strat_boot]
+        hat_umsch_boot = hat_umsch and (vers_ablaufmanagement or ("Nettopolice" not in strat_boot and "Bruttopolice" not in strat_boot))
+        st.plotly_chart(
+            plot_fan_chart_plotly(
+                mat_boot, boot_data["alter_full"], split_x=float(boot_renten_alter),
+                umschichtung_jahre=int(umsch_jahre_vor), hat_umschichtung=hat_umsch_boot,
+                strategie=strat_boot, methode_label="Block-Bootstrap",
+                wert_typ=unit_short, x_label="Lebensalter (Jahre)",
+                y_skala=yskala_boot,
+            ),
+            use_container_width=True, config=PLOTLY_CONFIG, theme=None,
         )
 
     # =========================================================================
@@ -10362,16 +10463,17 @@ def main() -> None:
     def _render_tab_calc_content() -> None:
         st.markdown(
             _step_html(
-                "Vorwärts- und Rückwärtsrechnung getrennt für Methode A und Methode B",
-                f"<b>Auszahlungsform:</b> {ausz_txt}<br><b>Aktiver Gleitpfad:</b> {plan_txt}<br>"
-                f"Anspardauer (bis 75 Jahre in Methode B), Entnahmedauer (bis 65 Jahre) und maximale "
-                f"Pleitewahrscheinlichkeit (ab 0 Prozent in 1-Prozent-Schritten über bis zu 100 Pfade) sind frei einstellbar. "
-                f"Änderungen hier laufen isoliert und lösen erst per Klick auf den Start-Button eine neue Berechnung aus.",
+                "Vorwärts- und Rückwärtsrechnung im Block-Bootstrap (über dein Lebensalter)",
+                "Berechnet direkt für alle 5 Produkte bei deiner maximal akzeptierten Pleitewahrscheinlichkeit: "
+                "<b>1) Welche Monatsrente ist mit meiner aktuellen Sparrate sicher?</b> und "
+                "<b>2) Welche monatliche Start-Sparrate brauche ich für meine Wunschrente?</b><br>"
+                f"<b>Aktive Auszahlungsform:</b> {ausz_txt}<br>"
+                f"<b>Aktiver Umschichtungsplan:</b> {plan_txt}",
             ),
             unsafe_allow_html=True,
         )
 
-        # Zeile 1: Vollbreiten-Ueberschriften (2 Spalten) + Regler/Exakt-Row (4 Spalten)
+        # Zeile 1: Sparrate & Wunschrente
         cl_t1, cl_t2 = st.columns(2)
         ct1_s, ct1_n, ct2_s, ct2_n = st.columns([2.15, 0.85, 2.15, 0.85])
         calc_aktuelle_sparrate = _slider_mit_eingabe(
@@ -10385,101 +10487,55 @@ def main() -> None:
             help_text="Gewünschte monatliche Netto-Rente in heutiger Kaufkraft. Grundlage für die Berechnung der erforderlichen Start-Sparrate.",
         )
 
-        # Zeile 2: Maximale Pleitewahrscheinlichkeit
+        # Zeile 2: Startalter & Endalter (Renteneintrittsalter aus Seitenleiste)
+        cl_a1, cl_a2 = st.columns(2)
+        ca1_s, ca1_n, ca2_s, ca2_n = st.columns([2.15, 0.85, 2.15, 0.85])
+        calc_start_alter = _slider_mit_eingabe(
+            f"Startalter bei Sparbeginn (Renteneintritt: Alter {boot_renten_alter})",
+            0, max(5, int(boot_renten_alter) - 5), min(int(boot_start_alter), int(boot_renten_alter) - 5), 1,
+            key="calc_start_alt_v21", unit="J.", cols=(ca1_s, ca1_n), label_container=cl_a1,
+            help_text=f"Lebensalter bei Beginn des Sparplans (Renteneintrittsalter {boot_renten_alter} kommt aus Punkt 1 links). Ergibt die Anspardauer in Jahren.",
+        )
+        calc_end_alter = _slider_mit_eingabe(
+            "Endalter für Langlebigkeitstest (Jahre)",
+            max(72, int(boot_renten_alter) + 5), 115, max(int(boot_end_alter), int(boot_renten_alter) + 5), 1,
+            key="calc_end_alt_v21", unit="J.", cols=(ca2_s, ca2_n), label_container=cl_a2,
+            help_text="Lebensalter, bis zu dem das Kapital die monatliche Wunschrente durchhalten muss (z. B. Alter 100 = 33 Rentenjahre ab 67).",
+        )
+        calc_boot_anspar = int(boot_renten_alter) - int(calc_start_alter)
+        calc_boot_entn = int(calc_end_alter) - int(boot_renten_alter)
+
+        # Zeile 3: Maximale Pleitewahrscheinlichkeit + Zusammenfassung
         cl_t3, cl_t3_pad = st.columns(2)
         ct3_s, ct3_n, ct3_pad = st.columns([2.15, 0.85, 3.0])
         calc_max_pleite = _slider_mit_eingabe(
             "Maximal akzeptable Pleitewahrscheinlichkeit (%)", 0, 50, 5, 1,
             key="calc_pleite", exact_step=1, unit="%", cols=(ct3_s, ct3_n), label_container=cl_t3,
             help_text=(
-                "Anteil der schlechtesten Börsenpfade, in denen das Kapital vorzeitig ausgehen darf (z. B. 5 % = in mindestens 95 % aller Pfade reicht das Kapital bis zum Ende; "
-                "0 % = selbst der schlechteste Pfad überlebt). Bestimmt direkt das angezeigte Stress-Perzentil P{x} im Kapitalstock-Diagramm."
+                "Anteil der schlechtesten Börsenpfade, in denen das Kapital vorzeitig ausgehen darf (z. B. 5 % = in mindestens 95 % aller Pfade reicht das Kapital bis zum Endalter; "
+                "0 % = selbst der schlechteste Pfad überlebt). Bestimmt exakt das dargestellte Stress-Perzentil P{x} im Kapitalstock-Diagramm."
             ),
-        )
-        ct3_pad.caption(
-            f"Sicherheitsziel: Mindestens {100 - int(calc_max_pleite)} % Erfolgsquote über bis zu 100 Pfade "
-            f"(im Kapitalstock-Verlauf wird exakt das {int(calc_max_pleite)}. Perzentil P{int(calc_max_pleite)} dargestellt)."
-        )
-
-        st.markdown("### Einstellbare Laufzeiten je Simulationsmethode")
-        max_hist_jahre = int(meta["jahre_verfuegbar"])
-        default_b_anspar = min(75, max(5, int(boot_renten_alter) - int(boot_start_alter)))
-        default_b_entn = min(65, max(5, int(boot_end_alter) - int(boot_renten_alter)))
-
-        ch1, ch2 = st.columns(2)
-        ch1.markdown("**Methode A: Rollierende historische Startmonate**")
-        ch2.markdown("**Methode B: Kalibrierter Block-Bootstrap**")
-
-        cl_a1, cl_b1 = st.columns(2)
-        ca1_s, ca1_n, cb1_s, cb1_n = st.columns([2.15, 0.85, 2.15, 0.85])
-        calc_roll_anspar = _slider_mit_eingabe(
-            "Anspardauer Methode A (Jahre)", 5, max(15, max_hist_jahre - 5), min(roll_anspar_j, max_hist_jahre - 15), 1,
-            key="calc_roll_a", unit="J.", cols=(ca1_s, ca1_n), label_container=cl_a1,
-            help_text=f"Einzahlungsdauer für historische rollierende Fenster (Gesamtdauer darf {max_hist_jahre} Jahre nicht überschreiten).",
-        )
-        calc_boot_anspar = _slider_mit_eingabe(
-            "Anspardauer Methode B (Jahre)", 5, 75, default_b_anspar, 1,
-            key="calc_boot_a", unit="J.", cols=(cb1_s, cb1_n), label_container=cl_b1,
-            help_text="Einzahlungsdauer für den Block-Bootstrap (bis 75 Jahre möglich, z. B. 41 Jahre von Alter 26 bis 67).",
-        )
-
-        max_roll_entn = max(5, max_hist_jahre - int(calc_roll_anspar))
-        cl_a2, cl_b2 = st.columns(2)
-        ca2_s, ca2_n, cb2_s, cb2_n = st.columns([2.15, 0.85, 2.15, 0.85])
-        calc_roll_entn = _slider_mit_eingabe(
-            "Entnahmedauer Methode A (Jahre)", 5, max_roll_entn, min(roll_entn_j, max_roll_entn), 1,
-            key="calc_roll_e", unit="J.", cols=(ca2_s, ca2_n), label_container=cl_a2,
-            help_text=f"Auszahlungsdauer für Methode A (maximal {max_roll_entn} Jahre bei gewählter Anspardauer).",
-        )
-        calc_boot_entn = _slider_mit_eingabe(
-            "Entnahmedauer Methode B (Jahre)", 5, 65, default_b_entn, 1,
-            key="calc_boot_e", unit="J.", cols=(cb2_s, cb2_n), label_container=cl_b2,
-            help_text="Auszahlungsdauer für den Block-Bootstrap (z. B. 33 Jahre von Alter 67 bis 100).",
-        )
-
-        ci1, ci2 = st.columns(2)
-        f_rs = (1.0 + makro.inflation_pa) ** int(calc_roll_anspar)
-        f_re = (1.0 + makro.inflation_pa) ** (int(calc_roll_anspar) + int(calc_roll_entn))
-        ci1.markdown(
-            f'<div class="info-panel">Gesamtdauer: <b>{int(calc_roll_anspar) + int(calc_roll_entn)} Jahre</b> '
-            f'(maximal verfügbar: {max_hist_jahre} Jahre).<br>'
-            f'Wunschrente real: <b>{_fmt_eur(calc_wunsch_rente)} pro Monat</b> | '
-            f'Nominal zu Rentenbeginn: <b>{_fmt_eur(calc_wunsch_rente * f_rs)}</b> | '
-            f'Am Ende: <b>{_fmt_eur(calc_wunsch_rente * f_re)}</b>.</div>',
-            unsafe_allow_html=True,
         )
         f_bs = (1.0 + makro.inflation_pa) ** int(calc_boot_anspar)
         f_be = (1.0 + makro.inflation_pa) ** (int(calc_boot_anspar) + int(calc_boot_entn))
-        ci2.markdown(
-            f'<div class="info-panel">Gesamtdauer: <b>{int(calc_boot_anspar) + int(calc_boot_entn)} Jahre</b> '
-            f'({int(calc_boot_anspar)} Jahre Einzahlung plus {int(calc_boot_entn)} Jahre Rente).<br>'
-            f'Wunschrente real: <b>{_fmt_eur(calc_wunsch_rente)} pro Monat</b> | '
-            f'Nominal zu Rentenbeginn: <b>{_fmt_eur(calc_wunsch_rente * f_bs)}</b> | '
-            f'Am Ende: <b>{_fmt_eur(calc_wunsch_rente * f_be)}</b>.</div>',
+        ct3_pad.markdown(
+            f'<div class="info-panel" style="margin:0;"><b>Zeitraum:</b> Alter {calc_start_alter} → {boot_renten_alter} → {calc_end_alter} '
+            f'({calc_boot_anspar} J. Sparen + {calc_boot_entn} J. Rente) · '
+            f'<b>Erfolgsquote:</b> ≥ {100 - int(calc_max_pleite)} % (P{int(calc_max_pleite)})<br>'
+            f'Wunschrente nominal zu Rentenbeginn: <b>{_fmt_eur(calc_wunsch_rente * f_bs)}/M.</b> · '
+            f'Am Ende (Alter {calc_end_alter}): <b>{_fmt_eur(calc_wunsch_rente * f_be)}/M.</b></div>',
             unsafe_allow_html=True,
         )
 
         calc_sig_now = (
             float(calc_aktuelle_sparrate), float(calc_wunsch_rente), float(calc_max_pleite),
-            int(calc_roll_anspar), int(calc_roll_entn), int(calc_boot_anspar), int(calc_boot_entn),
+            int(calc_start_alter), int(calc_end_alter),
             int(boot_renten_alter), makro, steuer, kosten, allokation, kalibrierung, auszahlung,
             int(boot_block_m), int(boot_n_pfade), int(boot_seed),
         )
 
-        if st.button("Sparraten- und Rentenrechnung für beide Methoden starten", type="primary", key="calc_start_btn_v14"):
+        if st.button("Sparraten- und Rentenrechnung starten (Block-Bootstrap)", type="primary", key="calc_start_btn_v21"):
             with st.spinner("Berechne sichere Monatsrenten, benötigte Sparraten und Kapitalstock-Verläufe (bis zu 100 Pfade)..."):
-                try:
-                    res_calc_roll = berechne_sparraten_und_renten_rechner(
-                        "rollierend", STRATEGIEN_REIHENFOLGE, float(calc_aktuelle_sparrate), float(calc_wunsch_rente),
-                        float(calc_max_pleite), kurse_m, int(calc_roll_anspar), int(calc_roll_entn),
-                        int(boot_renten_alter), makro, steuer, kosten, allokation, kalibrierung,
-                        auszahlung=auszahlung,
-                    )
-                    roll_calc_err = None
-                except ValueError as exc:
-                    res_calc_roll = None
-                    roll_calc_err = str(exc)
-
                 res_calc_boot = berechne_sparraten_und_renten_rechner(
                     "bootstrap", STRATEGIEN_REIHENFOLGE, float(calc_aktuelle_sparrate), float(calc_wunsch_rente),
                     float(calc_max_pleite), kurse_m, int(calc_boot_anspar), int(calc_boot_entn),
@@ -10487,23 +10543,63 @@ def main() -> None:
                     block_monate=int(boot_block_m), n_boot_pfade=int(boot_n_pfade), seed=int(boot_seed),
                     auszahlung=auszahlung,
                 )
-                st.session_state["calc_results_v17"] = {
+                st.session_state["calc_results_v21"] = {
                     "sig": calc_sig_now,
-                    "roll": res_calc_roll,
-                    "roll_err": roll_calc_err,
+                    "start_alter": int(calc_start_alter),
+                    "end_alter": int(calc_end_alter),
                     "boot": res_calc_boot,
                 }
 
-        saved_calc = st.session_state.get("calc_results_v17")
+        saved_calc = st.session_state.get("calc_results_v21")
         if saved_calc is not None:
             if saved_calc["sig"] != calc_sig_now:
                 st.info("Hinweis: Du hast seit der letzten Berechnung Parameter geändert. Klicke oben erneut auf den Start-Button, um die Grafiken und Tabellen zu aktualisieren.")
 
-            saved_pleite_p = int(round(saved_calc["boot"]["max_pleite_pct"]))
+            res_m = saved_calc["boot"]
+            s_alt_saved = int(saved_calc["start_alter"])
+            e_alt_saved = int(saved_calc["end_alter"])
+            raw_m = res_m["raw"]
+            pleite_p_m = int(round(res_m["max_pleite_pct"]))
             p_radio_lbl = (
-                f"{saved_pleite_p}. Perzentil (P{saved_pleite_p} – Worst-Case)"
-                if saved_pleite_p == 0
-                else f"{saved_pleite_p}. Perzentil (P{saved_pleite_p} – gewählte Pleitegrenze)"
+                f"{pleite_p_m}. Perzentil (P{pleite_p_m} – Worst-Case)"
+                if pleite_p_m == 0
+                else f"{pleite_p_m}. Perzentil (P{pleite_p_m} – gewählte Pleitegrenze)"
+            )
+
+            best_rente_s = max(raw_m.keys(), key=lambda k: raw_m[k]["sichere_rente_real"])
+            worst_rente_s = min(raw_m.keys(), key=lambda k: raw_m[k]["sichere_rente_real"])
+            best_spar_s = min(raw_m.keys(), key=lambda k: raw_m[k]["req_sparrate_real"])
+            worst_spar_s = max(raw_m.keys(), key=lambda k: raw_m[k]["req_sparrate_real"])
+
+            r_best = raw_m[best_rente_s]["sichere_rente_real"] if is_real else raw_m[best_rente_s]["sichere_rente_nom_start"]
+            r_worst = raw_m[worst_rente_s]["sichere_rente_real"] if is_real else raw_m[worst_rente_s]["sichere_rente_nom_start"]
+            s_best = raw_m[best_spar_s]["req_sparrate_real"]
+            s_worst = raw_m[worst_spar_s]["req_sparrate_real"]
+
+            _render_kpi_grid([
+                (
+                    f"Höchste sichere Monatsrente ({'real' if is_real else 'nominal Start'})",
+                    f"{_fmt_eur(r_best)}/Monat",
+                    f"Bestes Produkt: {best_rente_s} (+{_fmt_eur(r_best - r_worst)}/M. mehr als {worst_rente_s})",
+                    True,
+                ),
+                (
+                    "Günstigste benötigte Start-Sparrate",
+                    f"{_fmt_eur(s_best)}/Monat",
+                    f"Sparsamstes Produkt: {best_spar_s} (spart {_fmt_eur(s_worst - s_best)}/M. gegenüber {worst_spar_s})",
+                    False,
+                ),
+                (
+                    "Sicherheitsniveau & Alter",
+                    f"Max. {pleite_p_m} % (P{pleite_p_m})",
+                    f"Alter {s_alt_saved} → {boot_renten_alter} → {e_alt_saved} | {res_m['n_pfade']} Pfade",
+                    False,
+                ),
+            ])
+
+            st.plotly_chart(
+                plot_sparraten_renten_vergleich_plotly(res_m, "Block-Bootstrap", is_real),
+                use_container_width=True, config=PLOTLY_CONFIG, theme=None,
             )
 
             c_v1, c_v2 = st.columns(2)
@@ -10532,85 +10628,25 @@ def main() -> None:
                 help="Blendet den typischen Median-Verlauf (P50) und/oder genau das Stress-Perzentil deiner gewählten Pleitegrenze (z. B. P5 oder P10) ein.",
             )
 
-            def _render_calc_method_block(res_m: Dict[str, Any], methode_name: str) -> None:
-                raw_m = res_m["raw"]
-                pleite_p_m = int(round(res_m["max_pleite_pct"]))
-                best_rente_s = max(raw_m.keys(), key=lambda k: raw_m[k]["sichere_rente_real"])
-                worst_rente_s = min(raw_m.keys(), key=lambda k: raw_m[k]["sichere_rente_real"])
-                best_spar_s = min(raw_m.keys(), key=lambda k: raw_m[k]["req_sparrate_real"])
-                worst_spar_s = max(raw_m.keys(), key=lambda k: raw_m[k]["req_sparrate_real"])
-
-                r_best = raw_m[best_rente_s]["sichere_rente_real"] if is_real else raw_m[best_rente_s]["sichere_rente_nom_start"]
-                r_worst = raw_m[worst_rente_s]["sichere_rente_real"] if is_real else raw_m[worst_rente_s]["sichere_rente_nom_start"]
-                s_best = raw_m[best_spar_s]["req_sparrate_real"]
-                s_worst = raw_m[worst_spar_s]["req_sparrate_real"]
-
-                _render_kpi_grid([
-                    (
-                        f"Höchste sichere Monatsrente ({'real' if is_real else 'nominal Start'})",
-                        f"{_fmt_eur(r_best)}/Monat",
-                        f"Bestes Produkt: {best_rente_s} (+{_fmt_eur(r_best - r_worst)}/M. mehr als {worst_rente_s})",
-                        True,
-                    ),
-                    (
-                        "Günstigste benötigte Start-Sparrate",
-                        f"{_fmt_eur(s_best)}/Monat",
-                        f"Sparsamstes Produkt: {best_spar_s} (spart {_fmt_eur(s_worst - s_best)}/M. gegenüber {worst_spar_s})",
-                        False,
-                    ),
-                    (
-                        "Sicherheitsniveau & Laufzeit",
-                        f"Max. {pleite_p_m} % (P{pleite_p_m})",
-                        f"{res_m['n_pfade']} Pfade | {res_m['anspar_jahre']} J. Einzahlung + {res_m['entnahme_jahre']} J. Entnahme",
-                        False,
-                    ),
-                ])
-
+            if ausz_modus_code != "entnahmeplan":
+                v_alt_c = int(boot_renten_alter) if ausz_modus_code == "leibrente" else int(kombi_verrent_alter)
                 st.markdown(
-                    _step_html(
-                        f"Kurze Einordnung ({methode_name})",
-                        f"<b>Links (Sichere Rente):</b> So viel monatliche Netto-Rente hält jedes Produkt bei deiner aktuellen Sparrate "
-                        f"({_fmt_eur(res_m['aktuelle_sparrate_real'])}/Monat) in mindestens <b>{100 - pleite_p_m} Prozent</b> aller Börsenpfade durch. "
-                        f"<b>Rechts (Benötigte Sparrate):</b> So viel musst du ab heute ansparen, um deine Wunschrente "
-                        f"({_fmt_eur(res_m['wunsch_rente_real'])}/Monat real) mit derselben Sicherheit zu erreichen. "
-                        f"<b>Darunter (Kapitalstock-Verlauf):</b> Die durchgezogene Linie zeigt den typischen <i>Median-Verlauf (P50)</i>; "
-                        f"die gepunktete <i>P{pleite_p_m}-Linie ({pleite_p_m}. Perzentil)</i> entspricht exakt deiner gewählten Pleitewahrscheinlichkeit "
-                        f"und läuft am Laufzeitende gezielt gegen die Nulllinie – weshalb im Median meist ein deutliches Polster übrig bleibt.",
-                    ),
+                    f'<div class="info-panel"><b>Warum fällt der Kapitalstock am Verrentungstag (Alter {v_alt_c}) abrupt ab?</b> '
+                    f'Bei der gewählten Verrentung ({verrentungsquote_pct} % Quote) wird der verrentete Teil des Guthabens am Stichtag an den '
+                    f'Versicherer übertragen und ab diesem Moment als <b>lebenslange Leibrente</b> ausgezahlt – es handelt sich um keinen Crash.</div>',
                     unsafe_allow_html=True,
                 )
-
-                st.plotly_chart(
-                    plot_sparraten_renten_vergleich_plotly(res_m, methode_name, is_real),
-                    use_container_width=True, config=PLOTLY_CONFIG, theme=None,
-                )
-                if ausz_modus_code != "entnahmeplan":
-                    v_alt_c = int(boot_renten_alter) if ausz_modus_code == "leibrente" else int(kombi_verrent_alter)
-                    st.markdown(
-                        f'<div class="info-panel"><b>Warum fällt der Kapitalstock am Verrentungstag (Alter {v_alt_c}) abrupt ab?</b> '
-                        f'Bei der gewählten Verrentung ({verrentungsquote_pct} % Quote) wird der verrentete Teil des Guthabens am Stichtag an den '
-                        f'Versicherer übertragen und ab diesem Moment als <b>lebenslange Leibrente</b> ausgezahlt – es handelt sich um keinen Crash. '
-                        f'Bei <b>Hybrid</b> (und bei Teil-Verrentung &lt; 100 %) bleibt der freie ETF-Anteil sichtbar investiert.</div>',
-                        unsafe_allow_html=True,
-                    )
-                st.plotly_chart(
-                    plot_rechner_kapitalstock_verlauf_plotly(res_m, szen_key, calc_kurven_key, methode_name, is_real),
-                    use_container_width=True, config=PLOTLY_CONFIG, theme=None,
-                )
-                with st.expander(f"Detail-Tabelle für {methode_name} anzeigen ({darstellung})", expanded=True):
-                    st.dataframe(res_m["df_real"] if is_real else res_m["df_nom"], use_container_width=True, hide_index=True)
-
-            sub_b, sub_a = st.tabs([
-                "Methode B: Realistischer Block-Bootstrap",
-                "Methode A: Rollierende historische Startmonate",
-            ])
-            with sub_b:
-                _render_calc_method_block(saved_calc["boot"], "Methode B (Block-Bootstrap)")
-            with sub_a:
-                if saved_calc["roll_err"] is not None:
-                    st.warning(saved_calc["roll_err"])
-                elif saved_calc["roll"] is not None:
-                    _render_calc_method_block(saved_calc["roll"], "Methode A (Rollierende Startmonate)")
+            st.plotly_chart(
+                plot_rechner_kapitalstock_verlauf_plotly(
+                    res_m, szen_key, calc_kurven_key, "Block-Bootstrap", is_real,
+                    start_alter=s_alt_saved,
+                    umschichtung_jahre=int(umsch_jahre_vor),
+                    hat_umschichtung=hat_umsch,
+                ),
+                use_container_width=True, config=PLOTLY_CONFIG, theme=None,
+            )
+            with st.expander(f"Detail-Tabelle anzeigen ({darstellung})", expanded=False):
+                st.dataframe(res_m["df_real"] if is_real else res_m["df_nom"], use_container_width=True, hide_index=True)
 
         st.markdown("---")
         st.header(f"Risiko-Nutzen-Rechner: Entnahmeplan-Risiko vs. sichere Leibrente ({darstellung})")
@@ -10618,9 +10654,9 @@ def main() -> None:
             _step_html(
                 "Wie viel Mehr-Nutzen bringt das Risiko eines Entnahmeplans gegenüber einer sicheren Leibrente?",
                 "Vergleicht für ein verrentbares Produkt deiner Wahl im Block-Bootstrap direkt bei deiner oben eingestellten "
-                f"Wunschrente (<b>{_fmt_eur(calc_wunsch_rente)}/M. real</b>) und Laufzeit (<b>{int(calc_boot_anspar)} J. Einzahlung + {int(calc_boot_entn)} J. Entnahme</b>): "
+                f"Wunschrente (<b>{_fmt_eur(calc_wunsch_rente)}/M. real</b>) und Lebensspanne (<b>Alter {calc_start_alter} → {boot_renten_alter} → {calc_end_alter}</b>): "
                 f"<b>1) Reiner Entnahmeplan</b> (mit max. {int(calc_max_pleite)} % Pleitegrenze), "
-                f"<b>2) Kombi-Leibrente</b> ab Alter {kombi_verrent_alter} und "
+                f"<b>2) Kombi-Rente</b> ab Alter {kombi_verrent_alter} und "
                 f"<b>3) Sofortige Leibrente</b> ab Alter {boot_renten_alter} – inklusive freiem ETF-Depot als Referenz.",
             ),
             unsafe_allow_html=True,
@@ -10819,7 +10855,8 @@ def main() -> None:
         render_doc_table(
             ["Bereich", "Verbleibende Vereinfachung"],
             [
-                ("Währungsrisiko zwischen US-Dollar und Euro", "In Methode B optional über einen realistischen EUR/USD-Prozess modelliert; in Methode A (exakte historische Fenster) notiert die Ursprungsdatei unverändert in US-Dollar."),
+                ("Währungsrisiko zwischen US-Dollar und Euro", "Im Block-Bootstrap optional über einen realistischen EUR/USD-Prozess modelliert (Effektiv-Vola ~6 % im MSCI World)."),
+                ("Temporär pausierte rollierende Fenster (Methode A)", "Da die historische Zeitreihe (ca. 51 Jahre) zu kurz für volle Lebensverläufe (z. B. Alter 26 bis 100 = 74 Jahre) ist, wurde die separate rollierende Fenster-Ansicht temporär ausgeblendet, damit alle Grafiken einheitlich das Lebensalter abbilden."),
                 ("Kohorten-Überlebenskurve statt Individual-Risiko", "Für den Break-even- und Erwartungsnutzen-Vergleich (Reiter 'Leibrente vs. Entnahmeplan') sowie die aktuarielle Rentenfaktor-Anpassung nutzt das Modell eine stilisierte Unisex-Überlebenskurve (angelehnt an Destatis/DAV-Kohorte ~2000); gesundheitliche Individualrisiken sind nicht abgebildet."),
                 ("Vereinfachte gesetzliche Rente", "Sonstiges Alterseinkommen dient nur zur korrekten Einordnung in den Einkommensteuertarif (§ 32a EStG), wird aber nicht als separate Auszahlungsquelle im Kapitalstock geführt."),
                 ("Einzelnes ETF-Wertpapier ohne Teildepot-Trick", "Im freien ETF-Depot wird strikt First-In, First-Out auf einem einzigen Fonds gerechnet; reale steuerliche Optimierungen über mehrere ETFs sind nicht modelliert."),
