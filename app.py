@@ -20,14 +20,19 @@ import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_EXCEL = BASE_DIR / "msci_world_timeseries.xlsx"
-CACHE_VERSION = "v14_ing26_manual_ux"
+CACHE_VERSION = "v15_leibrente_kombi_sterbetafel"
 
 # Gesetzliche Ertragsanteilstabelle (§ 22 Nr. 1 Satz 3 Buchst. a Doppelbuchst. bb EStG)
 ERTRAGSANTEIL_TABELLE: Dict[int, float] = {
     55: 0.26, 56: 0.26, 57: 0.25, 58: 0.24, 59: 0.23,
     60: 0.22, 61: 0.22, 62: 0.21, 63: 0.20, 64: 0.19,
     65: 0.18, 66: 0.18, 67: 0.17, 68: 0.16, 69: 0.15,
-    70: 0.15, 71: 0.14, 72: 0.13, 73: 0.13, 74: 0.12, 75: 0.11,
+    70: 0.15, 71: 0.14, 72: 0.13, 73: 0.13, 74: 0.12,
+    75: 0.11, 76: 0.10, 77: 0.10, 78: 0.09, 79: 0.09,
+    80: 0.08, 81: 0.08, 82: 0.07, 83: 0.07, 84: 0.06,
+    85: 0.06, 86: 0.05, 87: 0.05, 88: 0.04, 89: 0.04,
+    90: 0.04, 91: 0.03, 92: 0.03, 93: 0.03, 94: 0.02,
+    95: 0.02, 96: 0.02, 97: 0.01,
 }
 
 STRATEGIEN_REIHENFOLGE: List[str] = [
@@ -748,6 +753,95 @@ class ProduktKosten:
     av_rentenfaktor_10k: float = 25.0
 
 
+@dataclass(frozen=True)
+class AuszahlungsOptionen:
+    modus: str = "entnahmeplan"  # "entnahmeplan", "leibrente", "kombi"
+    kombi_verrentung_alter: int = 75
+    leibrente_dynamik_pa: float = 0.015
+    rentengarantiezeit_jahre: int = 10
+    altersanpassung_rf_aktiv: bool = True
+
+
+def ertragsanteil_fuer_alter(alter: int) -> float:
+    """Gesetzlicher Ertragsanteil nach § 22 Nr. 1 S. 3 Buchst. a bb EStG."""
+    if alter <= 55:
+        return 0.26
+    if alter >= 97:
+        return 0.01
+    return ERTRAGSANTEIL_TABELLE.get(int(alter), 0.17)
+
+
+def _sterbewahrscheinlichkeit_jahr(alter: int) -> float:
+    """
+    Realistische jaehrliche Unisex-Sterbewahrscheinlichkeit q_x (Gompertz-Makeham-Approximation,
+    angelehnt an Destatis/DAV-Kohortensterbetafel fuer heutige Berufseinsteiger ~Jahrgang 2000:
+    bedingte Restlebenserwartung ab Alter 67 ca. 22-23 Jahre, Median-Sterbealter ~89-90).
+    """
+    x = float(alter)
+    if x >= 112.0:
+        return 1.0
+    mu = 0.00025 + 0.0000185 * float(np.exp(0.0955 * x))
+    return float(min(1.0, max(0.0, 1.0 - np.exp(-mu))))
+
+
+def berechne_ueberlebenskurve(start_alter: int, end_alter: int = 112) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Liefert (alter_arr, surv_prob, death_prob) bedingt darauf, dass `start_alter` erreicht wurde:
+    - surv_prob[k]: Wahrscheinlichkeit, mindestens Alter start_alter + k zu erreichen (S(0) = 1.0)
+    - death_prob[k]: Wahrscheinlichkeit, im Altersjahr [start_alter + k, start_alter + k + 1) zu versterben
+    """
+    n = max(1, int(end_alter) - int(start_alter) + 1)
+    alter_arr = np.arange(int(start_alter), int(start_alter) + n, dtype=int)
+    surv = np.zeros(n, dtype=float)
+    death = np.zeros(n, dtype=float)
+    s_cur = 1.0
+    for k, a in enumerate(alter_arr):
+        surv[k] = s_cur
+        q = 1.0 if k == n - 1 else _sterbewahrscheinlichkeit_jahr(int(a))
+        death[k] = s_cur * q
+        s_cur = max(0.0, s_cur * (1.0 - q))
+    return alter_arr, surv, death
+
+
+def berechne_leibrenten_barwertfaktor(alter: int, rechnungszins_pa: float = 0.020) -> float:
+    """Versicherungsmathematischer Barwertfaktor a_x (vorschuessige Jahresrente 1 Euro lebenslang)."""
+    alter_arr, surv, _ = berechne_ueberlebenskurve(int(alter), end_alter=112)
+    k = np.arange(len(alter_arr), dtype=float)
+    diskont = (1.0 + rechnungszins_pa) ** (-k)
+    return float(np.sum(surv * diskont))
+
+
+def skaliere_rentenfaktor_nach_alter(
+    rf_basis: float, basis_alter: int, ziel_alter: int, aktiv: bool = True
+) -> float:
+    """
+    Passt den Rentenfaktor bei aufgeschobener Verrentung (z. B. Kombi ab Alter 75 statt 67)
+    versicherungsmathematisch ueber das Verhaeltnis der Leibrenten-Barwertfaktoren an.
+    """
+    if (not aktiv) or ziel_alter <= basis_alter or rf_basis <= 0.0:
+        return float(rf_basis)
+    a_base = berechne_leibrenten_barwertfaktor(basis_alter)
+    a_ziel = max(1.5, berechne_leibrenten_barwertfaktor(ziel_alter))
+    faktor = float(np.clip(a_base / a_ziel, 1.0, 2.35))
+    return float(rf_basis * faktor)
+
+
+def beschreibe_auszahlungsmodus(auszahlung: AuszahlungsOptionen, renten_alter: int) -> str:
+    if auszahlung.modus == "leibrente":
+        return (
+            f"Lebenslange Leibrente ab Alter {renten_alter} "
+            f"(Dynamik {_fmt_pct(auszahlung.leibrente_dynamik_pa, 1)} p.a., "
+            f"Garantiezeit {auszahlung.rentengarantiezeit_jahre} J.; freies ETF-Depot bleibt im Entnahmeplan)."
+        )
+    if auszahlung.modus == "kombi":
+        v_alt = max(renten_alter + 1, int(auszahlung.kombi_verrentung_alter))
+        return (
+            f"Kombi-Strategie: Entnahmeplan bis Alter {v_alt}, danach lebenslange Verrentung "
+            f"(Ertragsanteil {_fmt_pct(ertragsanteil_fuer_alter(v_alt), 0)}, Dynamik {_fmt_pct(auszahlung.leibrente_dynamik_pa, 1)} p.a.)."
+        )
+    return "Flexibler Entnahmeplan (Kapital bleibt vollständig investiert und vererbbar)."
+
+
 # =============================================================================
 # 2. STEUER-HILFSFUNKTIONEN (§ 32a EStG) & DYNAMISCHE MAKRO-ZYKLEN
 # =============================================================================
@@ -1456,6 +1550,8 @@ def simuliere_pfad(
     record_monthly_full: bool = False,
     makro_seed_offset: int = 0,
     makro_aktien_kopplung: bool = False,
+    auszahlung: AuszahlungsOptionen = AuszahlungsOptionen(),
+    record_monthly_cashflows: bool = False,
 ) -> Dict[str, Dict]:
     n_total_m = len(m_preise) - 1
     n_entn_m = n_total_m - n_anspar_monate
@@ -1544,14 +1640,21 @@ def simuliere_pfad(
     zulage_maxs = 45.0 * ((1.0 + makro.dynamik_foerdergrenze_pa) ** jahre_arr[:n_anspar_monate])
 
     eff_est_anspar = steuer.eff_est_anspar
-    ea = ERTRAGSANTEIL_TABELLE.get(renteneintritt_alter, 0.17)
+    ea = ertragsanteil_fuer_alter(renteneintritt_alter)
     ref_mon = steuer.steuererstattung_monat
     ord_keep = 1.0 - kosten.etf_ordergebuehr_quote
     cf_reb = allokation.cashflow_rebalancing_etf
     reform_m_idx = steuer.steuerreform_ab_jahr * 12 if steuer.steuerreform_aktiv else 10**9
 
+    ausz_modus = auszahlung.modus
+    verrentung_m_rel_plan: Optional[int] = None
+    if ausz_modus == "leibrente":
+        verrentung_m_rel_plan = 0
+    elif ausz_modus == "kombi":
+        verrentung_m_rel_plan = max(0, (int(auszahlung.kombi_verrentung_alter) - int(renteneintritt_alter)) * 12)
+
     configs = [
-        ("Hybrid (Altersvorsorgedepot und ETF)", "hybrid", nav_av, nav_etf, None, None, 0.0, 0.0, 0.0),
+        ("Hybrid (Altersvorsorgedepot und ETF)", "hybrid", nav_av, nav_etf, kosten.av_rentenfaktor_10k, None, 0.0, 0.0, 0.0),
         ("Freies ETF-Depot", "etf", nav_etf, nav_etf, None, None, 0.0, 0.0, 0.0),
         ("Altersvorsorgedepot komplett", "av", nav_av, nav_av, kosten.av_rentenfaktor_10k, None, 0.0, 0.0, 0.0),
         ("Schicht 3 Nettopolice", "netto_s3", nav_s3_n, nav_s3_n, kosten.s3_netto_rentenfaktor_10k, None, 0.0, kosten.s3_netto_stueckkosten_pa, 0.0),
@@ -1582,8 +1685,18 @@ def simuliere_pfad(
         tot_entn_real = 0.0
         tot_entn_nom = 0.0
         erschoepft_monat: Optional[int] = None
+        wunschrente_unterdeckt_monat: Optional[int] = None
         leibrente_real: Optional[float] = None
         leibrente_nom: Optional[float] = None
+        ist_verrentet = False
+        verrentet_ab_m: Optional[int] = None
+        verrentung_alter_eff: Optional[int] = None
+        verrentung_rf_eff: Optional[float] = None
+        lr_br_g_start = 0.0
+        lr_br_u_start = 0.0
+        lr_br_s3_start = 0.0
+        lr_ea_eff = ea
+        lr_garantie_m = max(0, int(auszahlung.rentengarantiezeit_jahre) * 12)
 
         yr_netto_real = np.zeros(n_total_yrs + 1) if record_yearly_full else None
         yr_netto_nom = np.zeros(n_total_yrs + 1) if record_yearly_full else None
@@ -1592,6 +1705,11 @@ def simuliere_pfad(
         m_netto_real = np.zeros(n_total_m + 1) if record_monthly_full else None
         m_brutto_nom = np.zeros(n_total_m + 1) if record_monthly_full else None
         m_netto_nom = np.zeros(n_total_m + 1) if record_monthly_full else None
+
+        m_ausz_netto_real = np.zeros(n_entn_m) if record_monthly_cashflows else None
+        m_ausz_netto_nom = np.zeros(n_entn_m) if record_monthly_cashflows else None
+        m_garantie_rest_real = np.zeros(n_entn_m) if record_monthly_cashflows else None
+        m_garantie_rest_nom = np.zeros(n_entn_m) if record_monthly_cashflows else None
 
         def _abg_at(idx_m: int) -> float:
             return steuer.steuerreform_abg_neu if idx_m >= reform_m_idx else steuer.abgeltungssteuer
@@ -1775,10 +1893,17 @@ def simuliere_pfad(
                 est_lr = berechne_eff_est_satz_alter(steuer, stpfl_lr_real, ref_r)
                 leibrente_nom = br_g * (1.0 - est_lr) + br_u * (1.0 - ea * est_lr)
                 leibrente_real = leibrente_nom / inf_r
+            elif mode == "hybrid":
+                br_g = (av_g.brutto_wert(k1_r) / 10_000.0) * rf_10k
+                stpfl_lr_real = (12.0 * br_g) / inf_r
+                est_lr = berechne_eff_est_satz_alter(steuer, stpfl_lr_real, ref_r)
+                leibrente_nom = br_g * (1.0 - est_lr)
+                leibrente_real = leibrente_nom / inf_r
 
-        # --- AUSZAHLPHASE ---
+        # --- AUSZAHLPHASE (ENTNAHMEPLAN, LEIBRENTE ODER KOMBI) ---
         w_aus = allokation.aktienquote_auszahl
         jahres_stpfl_est_real = 0.0
+        kann_verrenten = (mode in ("hybrid", "av", "netto_s3", "brutto_s3")) and (rf_10k is not None)
 
         for m_rel in range(n_entn_m):
             i = n_anspar_monate + m_rel
@@ -1808,7 +1933,7 @@ def simuliere_pfad(
                         rt = etf_k.rebalance_auf_zielquote(yr, mo, k2, w_aus, ord_keep, abg_now, schwelle=0.05)
                         cum_entn_steuer_nom += rt
                         cum_entn_steuer_real += rt / inf
-                if s3_k is not None and stueck_pa > 0.0:
+                if (not ist_verrentet) and s3_k is not None and stueck_pa > 0.0:
                     abz = s3_k.ziehe_gebuehr_ab(stueck_pa, k1)
                     cum_dir_kosten_nom += abz
                     cum_dir_kosten_real += abz / inf
@@ -1821,64 +1946,182 @@ def simuliere_pfad(
                         cum_dir_kosten_nom += ok
                         cum_dir_kosten_real += ok / inf
                     elif mode == "av":
-                        av_u.kaufe(ref, ref, k1)
+                        if not ist_verrentet:
+                            av_u.kaufe(ref, ref, k1)
+                        else:
+                            # Ausstehende Steuererstattung nach bereits erfolgter Verrentung direkt als Netto-Cashflow verbuchen
+                            tot_entn_nom += ref
+                            tot_entn_real += ref / inf
 
-            if steuer.progressiver_est_tarif:
-                stpfl_q_est = _gewichtete_est_stpfl_quote(i)
-                erwartete_jahres_stpfl = max(jahres_stpfl_est_real + ziel_entnahme_real * stpfl_q_est, 12.0 * ziel_entnahme_real * stpfl_q_est)
-                est_now = berechne_eff_est_satz_alter(steuer, erwartete_jahres_stpfl, ref_now)
-            else:
-                est_now = berechne_eff_est_satz_alter(steuer, 0.0, ref_now)
+            # Pruefe Verrentungs-Stichtag (sofort bei "leibrente" oder ab Zielalter bei "kombi")
+            if kann_verrenten and (not ist_verrentet) and (verrentung_m_rel_plan is not None) and (m_rel == verrentung_m_rel_plan):
+                v_alt = int(renteneintritt_alter) + (m_rel // 12)
+                rf_eff = skaliere_rentenfaktor_nach_alter(
+                    rf_10k, int(renteneintritt_alter), v_alt, auszahlung.altersanpassung_rf_aktiv
+                )
+                lr_ea_eff = ertragsanteil_fuer_alter(v_alt)
+                if mode == "hybrid":
+                    b_g_v = av_g.brutto_wert(k1)
+                    if b_g_v > 1e-6:
+                        lr_br_g_start = (b_g_v / 10_000.0) * rf_eff
+                        av_g.anteile = 0.0
+                        av_g.kostenbasis = 0.0
+                        ist_verrentet = True
+                        verrentet_ab_m = m_rel
+                        verrentung_alter_eff = v_alt
+                        verrentung_rf_eff = rf_eff
+                elif mode == "av":
+                    b_g_v = av_g.brutto_wert(k1)
+                    b_u_v = av_u.brutto_wert(k1)
+                    if (b_g_v + b_u_v) > 1e-6:
+                        lr_br_g_start = (b_g_v / 10_000.0) * rf_eff
+                        lr_br_u_start = (b_u_v / 10_000.0) * rf_eff
+                        av_g.anteile = 0.0
+                        av_g.kostenbasis = 0.0
+                        av_u.anteile = 0.0
+                        av_u.kostenbasis = 0.0
+                        ist_verrentet = True
+                        verrentet_ab_m = m_rel
+                        verrentung_alter_eff = v_alt
+                        verrentung_rf_eff = rf_eff
+                elif mode in ("netto_s3", "brutto_s3"):
+                    b_s3_v = s3_k.brutto_wert(k1)
+                    if b_s3_v > 1e-6:
+                        lr_br_s3_start = (b_s3_v / 10_000.0) * rf_eff
+                        s3_k.anteile = 0.0
+                        s3_k.kostenbasis = 0.0
+                        ist_verrentet = True
+                        verrentet_ab_m = m_rel
+                        verrentung_alter_eff = v_alt
+                        verrentung_rf_eff = rf_eff
 
             ziel_nom = float(ziele_nom[m_rel])
-            v_etf = etf_k.netto_liquidationswert(k2, abg_now, True) if (etf_k and etf_k.brutto_wert(k2) > 1e-6) else 0.0
-            v_avg = av_g.netto_liquidationswert(k1, est_now) if (av_g and av_g.anteile > 1e-12) else 0.0
-            v_avu = av_u.netto_liquidationswert(k1, est_now) if (av_u and av_u.anteile > 1e-12) else 0.0
-            v_s3 = s3_k.netto_liquidationswert(k1, est_now, auszahlkosten_quote=auszahl_q) if (s3_k and s3_k.anteile > 1e-12) else 0.0
-            avail = v_etf + v_avg + v_avu + v_s3
+            monat_ausz_nom = 0.0
+            gar_rest_nom_now = 0.0
 
-            if avail <= 1e-6:
-                if erschoepft_monat is None:
-                    erschoepft_monat = m_rel
+            if ist_verrentet:
+                j_seit_v = (m_rel - int(verrentet_ab_m)) // 12
+                lr_dyn = (1.0 + auszahlung.leibrente_dynamik_pa) ** j_seit_v
+                br_g_now = lr_br_g_start * lr_dyn
+                br_u_now = lr_br_u_start * lr_dyn
+                br_s3_now = lr_br_s3_start * lr_dyn
+                br_lr_tot = br_g_now + br_u_now + br_s3_now
+                stpfl_lr_m = br_g_now + (br_u_now + br_s3_now) * lr_ea_eff
+
+                if steuer.progressiver_est_tarif:
+                    erw_stpfl_lr_real = max(jahres_stpfl_est_real + stpfl_lr_m / inf, 12.0 * (stpfl_lr_m / inf))
+                    est_lr_now = berechne_eff_est_satz_alter(steuer, erw_stpfl_lr_real, ref_now)
+                else:
+                    est_lr_now = berechne_eff_est_satz_alter(steuer, 0.0, ref_now)
+
+                tax_lr = stpfl_lr_m * est_lr_now
+                netto_lr = max(0.0, br_lr_tot - tax_lr)
+                jahres_stpfl_est_real += stpfl_lr_m / inf
+                tot_entn_nom += netto_lr
+                tot_entn_real += netto_lr / inf
+                cum_entn_steuer_nom += tax_lr
+                cum_entn_steuer_real += tax_lr / inf
+                monat_ausz_nom += netto_lr
+
+                # Rentengarantiezeit-Restwert (vererbbarer Netto-Wert bei Tod in diesem Monat)
+                if record_monthly_cashflows and lr_garantie_m > 0:
+                    rem_gar_m = max(0, lr_garantie_m - (m_rel - int(verrentet_ab_m) + 1))
+                    gar_rest_nom_now = netto_lr * rem_gar_m
+
+                if mode == "hybrid":
+                    rest_bedarf_nom = max(0.0, ziel_nom - netto_lr)
+                    if rest_bedarf_nom > 1e-6:
+                        v_etf_h = etf_k.netto_liquidationswert(k2, abg_now, True) if (etf_k and etf_k.brutto_wert(k2) > 1e-6) else 0.0
+                        if v_etf_h <= 1e-6:
+                            if erschoepft_monat is None:
+                                erschoepft_monat = m_rel
+                            if wunschrente_unterdeckt_monat is None:
+                                wunschrente_unterdeckt_monat = m_rel
+                        else:
+                            if v_etf_h < rest_bedarf_nom * 0.995:
+                                if erschoepft_monat is None:
+                                    erschoepft_monat = m_rel
+                                if wunschrente_unterdeckt_monat is None:
+                                    wunschrente_unterdeckt_monat = m_rel
+                            g_e, tx_e = etf_k.entnehme_portfolio_netto(min(rest_bedarf_nom, v_etf_h), k2, w_aus, abg_now)
+                            tot_entn_nom += g_e
+                            tot_entn_real += g_e / inf
+                            cum_entn_steuer_nom += tx_e
+                            cum_entn_steuer_real += tx_e / inf
+                            monat_ausz_nom += g_e
+                else:
+                    # Reine Leibrente (av, netto_s3, brutto_s3): Zahlung versiegt lebenslang NIE -> erschoepft_monat bleibt None!
+                    # Fuer den Sparraten-/Rentenrechner pruefen wir zusaetzlich, ob die Wunschrente voll gedeckt ist:
+                    if netto_lr < ziel_nom * 0.995 and wunschrente_unterdeckt_monat is None:
+                        wunschrente_unterdeckt_monat = m_rel
             else:
-                if avail <= ziel_nom and erschoepft_monat is None:
-                    erschoepft_monat = m_rel
-                eff_z = ziel_nom if ziel_nom < avail else avail
-                inv_avail = eff_z / avail
-                got_sum = 0.0
-                tax_sum = 0.0
-                fee_sum = 0.0
-                stpfl_mon_nom = 0.0
-                if v_etf > 0.0:
-                    g, tx = etf_k.entnehme_portfolio_netto(v_etf * inv_avail, k2, w_aus, abg_now)
-                    got_sum += g
-                    tax_sum += tx
-                if v_avg > 0.0:
-                    g, tx, sp, fe = av_g.entnehme_netto(v_avg * inv_avail, k1, est_now)
-                    got_sum += g
-                    tax_sum += tx
-                    fee_sum += fe
-                    stpfl_mon_nom += sp
-                if v_avu > 0.0:
-                    g, tx, sp, fe = av_u.entnehme_netto(v_avu * inv_avail, k1, est_now)
-                    got_sum += g
-                    tax_sum += tx
-                    fee_sum += fe
-                    stpfl_mon_nom += sp
-                if v_s3 > 0.0:
-                    g, tx, sp, fe = s3_k.entnehme_netto(v_s3 * inv_avail, k1, est_now, auszahlkosten_quote=auszahl_q)
-                    got_sum += g
-                    tax_sum += tx
-                    fee_sum += fe
-                    stpfl_mon_nom += sp
-                jahres_stpfl_est_real += stpfl_mon_nom / inf
-                tot_entn_nom += got_sum
-                tot_entn_real += got_sum / inf
-                cum_entn_steuer_nom += tax_sum
-                cum_entn_steuer_real += tax_sum / inf
-                if fee_sum > 0.0:
-                    cum_dir_kosten_nom += fee_sum
-                    cum_dir_kosten_real += fee_sum / inf
+                if steuer.progressiver_est_tarif:
+                    stpfl_q_est = _gewichtete_est_stpfl_quote(i)
+                    erwartete_jahres_stpfl = max(jahres_stpfl_est_real + ziel_entnahme_real * stpfl_q_est, 12.0 * ziel_entnahme_real * stpfl_q_est)
+                    est_now = berechne_eff_est_satz_alter(steuer, erwartete_jahres_stpfl, ref_now)
+                else:
+                    est_now = berechne_eff_est_satz_alter(steuer, 0.0, ref_now)
+
+                v_etf = etf_k.netto_liquidationswert(k2, abg_now, True) if (etf_k and etf_k.brutto_wert(k2) > 1e-6) else 0.0
+                v_avg = av_g.netto_liquidationswert(k1, est_now) if (av_g and av_g.anteile > 1e-12) else 0.0
+                v_avu = av_u.netto_liquidationswert(k1, est_now) if (av_u and av_u.anteile > 1e-12) else 0.0
+                v_s3 = s3_k.netto_liquidationswert(k1, est_now, auszahlkosten_quote=auszahl_q) if (s3_k and s3_k.anteile > 1e-12) else 0.0
+                avail = v_etf + v_avg + v_avu + v_s3
+
+                if avail <= 1e-6:
+                    if erschoepft_monat is None:
+                        erschoepft_monat = m_rel
+                    if wunschrente_unterdeckt_monat is None:
+                        wunschrente_unterdeckt_monat = m_rel
+                else:
+                    if avail <= ziel_nom:
+                        if erschoepft_monat is None:
+                            erschoepft_monat = m_rel
+                        if wunschrente_unterdeckt_monat is None:
+                            wunschrente_unterdeckt_monat = m_rel
+                    eff_z = ziel_nom if ziel_nom < avail else avail
+                    inv_avail = eff_z / avail
+                    got_sum = 0.0
+                    tax_sum = 0.0
+                    fee_sum = 0.0
+                    stpfl_mon_nom = 0.0
+                    if v_etf > 0.0:
+                        g, tx = etf_k.entnehme_portfolio_netto(v_etf * inv_avail, k2, w_aus, abg_now)
+                        got_sum += g
+                        tax_sum += tx
+                    if v_avg > 0.0:
+                        g, tx, sp, fe = av_g.entnehme_netto(v_avg * inv_avail, k1, est_now)
+                        got_sum += g
+                        tax_sum += tx
+                        fee_sum += fe
+                        stpfl_mon_nom += sp
+                    if v_avu > 0.0:
+                        g, tx, sp, fe = av_u.entnehme_netto(v_avu * inv_avail, k1, est_now)
+                        got_sum += g
+                        tax_sum += tx
+                        fee_sum += fe
+                        stpfl_mon_nom += sp
+                    if v_s3 > 0.0:
+                        g, tx, sp, fe = s3_k.entnehme_netto(v_s3 * inv_avail, k1, est_now, auszahlkosten_quote=auszahl_q)
+                        got_sum += g
+                        tax_sum += tx
+                        fee_sum += fe
+                        stpfl_mon_nom += sp
+                    jahres_stpfl_est_real += stpfl_mon_nom / inf
+                    tot_entn_nom += got_sum
+                    tot_entn_real += got_sum / inf
+                    cum_entn_steuer_nom += tax_sum
+                    cum_entn_steuer_real += tax_sum / inf
+                    monat_ausz_nom += got_sum
+                    if fee_sum > 0.0:
+                        cum_dir_kosten_nom += fee_sum
+                        cum_dir_kosten_real += fee_sum / inf
+
+            if record_monthly_cashflows:
+                m_ausz_netto_nom[m_rel] = monat_ausz_nom
+                m_ausz_netto_real[m_rel] = monat_ausz_nom / inf
+                m_garantie_rest_nom[m_rel] = gar_rest_nom_now
+                m_garantie_rest_real[m_rel] = gar_rest_nom_now / inf
 
             if record_monthly_full:
                 b_v, n_v = _snapshot(i)
@@ -1933,6 +2176,11 @@ def simuliere_pfad(
             "gesamt_netto_real": tot_entn_real + rest_netto_real,
             "gesamt_netto_nom": tot_entn_nom + n_f,
             "erschoepft_monat": erschoepft_monat,
+            "wunschrente_unterdeckt_monat": wunschrente_unterdeckt_monat,
+            "ist_verrentet": ist_verrentet,
+            "verrentet_ab_m": verrentet_ab_m,
+            "verrentung_alter_eff": verrentung_alter_eff,
+            "verrentung_rf_eff": verrentung_rf_eff,
             "leibrente_real": leibrente_real,
             "leibrente_nom": leibrente_nom,
             "yr_netto_real": yr_netto_real,
@@ -1941,6 +2189,10 @@ def simuliere_pfad(
             "m_netto_real": m_netto_real,
             "m_brutto_nom": m_brutto_nom,
             "m_netto_nom": m_netto_nom,
+            "m_ausz_netto_real": m_ausz_netto_real,
+            "m_ausz_netto_nom": m_ausz_netto_nom,
+            "m_garantie_rest_real": m_garantie_rest_real,
+            "m_garantie_rest_nom": m_garantie_rest_nom,
         }
     return out
 
@@ -1959,6 +2211,7 @@ def berechne_deterministischen_basisverlauf(
     makro: MakroParameter,
     steuer: SteuerParameter,
     kosten: ProduktKosten,
+    auszahlung: AuszahlungsOptionen = AuszahlungsOptionen(),
 ) -> Tuple[Dict[str, Dict], np.ndarray]:
     n_anspar_m = anspar_jahre * 12
     n_tot_m = (anspar_jahre + entnahme_jahre) * 12
@@ -1974,7 +2227,7 @@ def berechne_deterministischen_basisverlauf(
         p_arr, y_arr, mo_arr, n_anspar_monate=n_anspar_m,
         start_budget_real=start_budget_real, ziel_entnahme_real=ziel_entnahme_real,
         renteneintritt_alter=renteneintritt_alter, makro=makro, steuer=steuer, kosten=kosten,
-        allokation=reine_aktien_allo, record_monthly_full=True,
+        allokation=reine_aktien_allo, record_monthly_full=True, auszahlung=auszahlung,
     )
     return det_res, jahre_x
 
@@ -2233,6 +2486,7 @@ def berechne_tornado_analyse(
     kosten: ProduktKosten,
     produkt_a: str,
     produkt_b: Optional[str] = None,
+    auszahlung: AuszahlungsOptionen = AuszahlungsOptionen(),
 ) -> pd.DataFrame:
     """
     Universelle Tornado-Einflussanalyse:
@@ -2264,7 +2518,7 @@ def berechne_tornado_analyse(
             pa_case, y_arr, mo_arr, n_anspar_monate=n_anspar_m,
             start_budget_real=sb, ziel_entnahme_real=ziel_entnahme_real,
             renteneintritt_alter=renteneintritt_alter, makro=m_c, steuer=st_c, kosten=k_c,
-            allokation=reine_aktien_allo, strategien_filter=filter_list,
+            allokation=reine_aktien_allo, strategien_filter=filter_list, auszahlung=auszahlung,
         )
         if not ist_vergleich:
             return e[produkt_a]["gesamt_netto_real"], e[produkt_a]["gesamt_netto_nom"]
@@ -2367,6 +2621,7 @@ def berechne_deterministischen_zielrechner(
     aktuelle_sparrate_real: float,
     wunsch_rente_real: float,
     ziel_restkapital_real: float = 0.0,
+    auszahlung: AuszahlungsOptionen = AuszahlungsOptionen(),
 ) -> Dict[str, Any]:
     """
     Deterministischer Vorwaerts- und Rueckwaertsrechner fuer alle 5 Strategien:
@@ -2404,9 +2659,13 @@ def berechne_deterministischen_zielrechner(
                 p_arr, y_arr, mo_arr, n_anspar_monate=n_anspar_m,
                 start_budget_real=sparrate_r, ziel_entnahme_real=rente_r,
                 renteneintritt_alter=renteneintritt_alter, makro=makro, steuer=steuer, kosten=kosten,
-                allokation=reine_aktien_allo, strategien_filter=[strat],
+                allokation=reine_aktien_allo, strategien_filter=[strat], auszahlung=auszahlung,
             )[strat]
-            return (e["erschoepft_monat"] is None) and (e["rest_netto_real"] >= ziel_rest - 1e-6)
+            ok_lauf = (e["erschoepft_monat"] is None) and (e["wunschrente_unterdeckt_monat"] is None)
+            if e["ist_verrentet"] and strat != "Hybrid (Altersvorsorgedepot und ETF)":
+                # Bei voll verrenteter Leibrente existiert am Ende kein liquides Restkapital
+                return ok_lauf
+            return ok_lauf and (e["rest_netto_real"] >= ziel_rest - 1e-6)
 
         # 1. Benoetigte Start-Sparrate fuer Wunschrente
         lo_s, hi_s = 10.0, max(500.0, wunsch_in * 0.45)
@@ -2442,13 +2701,13 @@ def berechne_deterministischen_zielrechner(
             p_arr, y_arr, mo_arr, n_anspar_monate=n_anspar_m,
             start_budget_real=req_spar_real, ziel_entnahme_real=wunsch_in,
             renteneintritt_alter=renteneintritt_alter, makro=makro, steuer=steuer, kosten=kosten,
-            allokation=reine_aktien_allo, strategien_filter=[strat], record_monthly_full=False,
+            allokation=reine_aktien_allo, strategien_filter=[strat], record_monthly_full=False, auszahlung=auszahlung,
         )[strat]
         e_sich = simuliere_pfad(
             p_arr, y_arr, mo_arr, n_anspar_monate=n_anspar_m,
             start_budget_real=spar_in, ziel_entnahme_real=max(1.0, moegl_rente_real),
             renteneintritt_alter=renteneintritt_alter, makro=makro, steuer=steuer, kosten=kosten,
-            allokation=reine_aktien_allo, strategien_filter=[strat], record_monthly_full=False,
+            allokation=reine_aktien_allo, strategien_filter=[strat], record_monthly_full=False, auszahlung=auszahlung,
         )[strat]
 
         raw_metrics[strat] = {
@@ -2735,6 +2994,7 @@ def berechne_rollierende_analyse(
     steuer: SteuerParameter,
     kosten: ProduktKosten,
     allokation: PortfolioAllokation,
+    auszahlung: AuszahlungsOptionen = AuszahlungsOptionen(),
 ) -> Dict[str, object]:
     m_vals = kurse_m.to_numpy()
     m_years = kurse_m.index.year.to_numpy()
@@ -2773,6 +3033,7 @@ def berechne_rollierende_analyse(
             record_yearly_full=True,
             makro_seed_offset=w_i,
             makro_aktien_kopplung=True,
+            auszahlung=auszahlung,
         )
         best_val = max(v["gesamt_netto_real"] for v in erg.values())
         for s in STRATEGIEN_REIHENFOLGE:
@@ -2881,6 +3142,7 @@ def berechne_bootstrap_analyse(
     allokation: PortfolioAllokation,
     kalibrierung: BootstrapKalibrierung,
     seed: int = 42,
+    auszahlung: AuszahlungsOptionen = AuszahlungsOptionen(),
 ) -> Dict[str, object]:
     anspar_j = renten_alter - start_alter
     entn_j = end_alter - renten_alter
@@ -2914,7 +3176,7 @@ def berechne_bootstrap_analyse(
             start_budget_real=start_budget_real, ziel_entnahme_real=ziel_entnahme_real,
             renteneintritt_alter=renten_alter, makro=makro, steuer=steuer, kosten=kosten,
             allokation=allokation, record_yearly_full=True, makro_seed_offset=p_idx,
-            makro_aktien_kopplung=kalibrierung.makro_aktien_kopplung,
+            makro_aktien_kopplung=kalibrierung.makro_aktien_kopplung, auszahlung=auszahlung,
         )
         for s in STRATEGIEN_REIHENFOLGE:
             v = erg[s]
@@ -3011,6 +3273,7 @@ def berechne_sparraten_und_renten_rechner(
     block_monate: int = 36,
     n_boot_pfade: int = 120,
     seed: int = 42,
+    auszahlung: AuszahlungsOptionen = AuszahlungsOptionen(),
 ) -> Dict[str, Any]:
     """
     Monotone Bisektion mit Worst-First-Abbruch ueber bis zu 100 Pfade (loest Pleitegrenzen ab 0 % in
@@ -3079,9 +3342,9 @@ def berechne_sparraten_und_renten_rechner(
                     start_budget_real=sparrate, ziel_entnahme_real=rente,
                     renteneintritt_alter=renteneintritt_alter, makro=makro, steuer=steuer, kosten=kosten,
                     allokation=allokation, strategien_filter=[s], makro_seed_offset=seed_off,
-                    makro_aktien_kopplung=kopplung_flag,
+                    makro_aktien_kopplung=kopplung_flag, auszahlung=auszahlung,
                 )
-                if erg[s]["erschoepft_monat"] is not None:
+                if (erg[s]["erschoepft_monat"] is not None) or (erg[s]["wunschrente_unterdeckt_monat"] is not None):
                     fail_flags[idx_p] = True
                     fails += 1
                     if fails > max_fail:
@@ -3100,9 +3363,9 @@ def berechne_sparraten_und_renten_rechner(
                 start_budget_real=sparrate, ziel_entnahme_real=rente,
                 renteneintritt_alter=renteneintritt_alter, makro=makro, steuer=steuer, kosten=kosten,
                 allokation=allokation, strategien_filter=[s], makro_seed_offset=off_c,
-                makro_aktien_kopplung=kopplung_flag,
+                makro_aktien_kopplung=kopplung_flag, auszahlung=auszahlung,
             )[s]
-            return e_c["erschoepft_monat"] is None
+            return (e_c["erschoepft_monat"] is None) and (e_c["wunschrente_unterdeckt_monat"] is None)
 
         # 1. Benoetigte Start-Sparrate fuer Wunschrente (Warm-Start -> exakte 100-Pfad-Bisektion)
         ws_lo, ws_hi = 25.0, max(500.0, wunsch_rente_real * 0.45)
@@ -3208,7 +3471,7 @@ def berechne_sparraten_und_renten_rechner(
                     start_budget_real=sparrate_c, ziel_entnahme_real=rente_c,
                     renteneintritt_alter=renteneintritt_alter, makro=makro, steuer=steuer, kosten=kosten,
                     allokation=allokation, strategien_filter=[s], record_yearly_full=True,
-                    makro_seed_offset=seed_off, makro_aktien_kopplung=kopplung_flag,
+                    makro_seed_offset=seed_off, makro_aktien_kopplung=kopplung_flag, auszahlung=auszahlung,
                 )[s]
                 mat_r[c_i, :] = e_p["yr_netto_real"]
                 mat_n[c_i, :] = e_p["yr_netto_nom"]
@@ -3289,6 +3552,7 @@ def berechne_dossier_sensitivitaeten(
     steuer: SteuerParameter,
     kosten: ProduktKosten,
     allokation: PortfolioAllokation,
+    auszahlung: AuszahlungsOptionen = AuszahlungsOptionen(),
 ) -> Dict[str, Dict[str, List[Tuple[str, str, str, str]]]]:
     """
     Berechnet live fuer jedes Produkt deterministische Einzelparameter-Sensitivitaeten
@@ -3307,7 +3571,7 @@ def berechne_dossier_sensitivitaeten(
         p_base, y_arr, mo_arr, n_anspar_monate=n_anspar_m,
         start_budget_real=start_budget_real, ziel_entnahme_real=ziel_entnahme_real,
         renteneintritt_alter=renteneintritt_alter, makro=makro, steuer=steuer, kosten=kosten,
-        allokation=reine_aktien_allo,
+        allokation=reine_aktien_allo, auszahlung=auszahlung,
     )
 
     def _run_pair(
@@ -3325,7 +3589,7 @@ def berechne_dossier_sensitivitaeten(
             pa_c, y_arr, mo_arr, n_anspar_monate=n_anspar_m,
             start_budget_real=sb, ziel_entnahme_real=ziel_entnahme_real,
             renteneintritt_alter=renteneintritt_alter, makro=m_c, steuer=st_c, kosten=k_c,
-            allokation=allo_c, strategien_filter=[strat, bench],
+            allokation=allo_c, strategien_filter=[strat, bench], auszahlung=auszahlung,
         )
         d_real = res[strat]["gesamt_netto_real"] - res[bench]["gesamt_netto_real"]
         d_nom = res[strat]["gesamt_netto_nom"] - res[bench]["gesamt_netto_nom"]
@@ -3575,6 +3839,177 @@ def berechne_dossier_sensitivitaeten(
             ))
         out[strat] = {"real": rows_real, "nominal": rows_nom}
     return out
+
+
+def berechne_leibrente_vs_entnahme_vergleich(
+    produkt_name: str,
+    feste_rendite_pa: float,
+    anspar_jahre: int,
+    renteneintritt_alter: int,
+    start_budget_real: float,
+    ziel_entnahme_real: float,
+    makro: MakroParameter,
+    steuer: SteuerParameter,
+    kosten: ProduktKosten,
+    auszahlung: AuszahlungsOptionen,
+    max_alter: int = 105,
+) -> Dict[str, Any]:
+    """
+    Direktvergleich fuer ein Produkt ueber alle Lebensalter von Renteneintritt bis `max_alter`:
+    1. Entnahmeplan (Kapital bleibt investiert)
+    2. Lebenslange Leibrente ab Rentenbeginn
+    3. Kombi-Strategie (Entnahmeplan bis Zielalter, danach Verrentung)
+    Berechnet monatliche Kaufkraft, kumulierte Netto-Auszahlungen, Gesamtnutzen inkl.
+    Restkapital/Rentengarantiezeit, Break-even-Alter und sterbetafelgewichteten Erwartungsnutzen.
+    """
+    entn_j = max(10, int(max_alter) - int(renteneintritt_alter))
+    n_anspar_m = int(anspar_jahre) * 12
+    n_entn_m = entn_j * 12
+    n_tot_m = n_anspar_m + n_entn_m
+
+    dates = pd.date_range("2026-01-01", periods=n_tot_m + 1, freq="MS")
+    jahre_x = np.arange(n_tot_m + 1, dtype=float) / 12.0
+    p_arr = 100.0 * ((1.0 + feste_rendite_pa) ** jahre_x)
+    y_arr = dates.year.to_numpy()
+    mo_arr = dates.month.to_numpy()
+    reine_aktien_allo = PortfolioAllokation(1.0, 1.0, 0.0, 0, 1)
+
+    kombi_alt = max(int(renteneintritt_alter) + 1, min(int(max_alter) - 2, int(auszahlung.kombi_verrentung_alter)))
+    modi_specs = [
+        ("Entnahmeplan (Kapital bleibt investiert)", replace(auszahlung, modus="entnahmeplan")),
+        ("Lebenslange Leibrente ab Rentenbeginn", replace(auszahlung, modus="leibrente")),
+        (f"Kombi (Entnahmeplan bis Alter {kombi_alt}, dann Leibrente)", replace(auszahlung, modus="kombi", kombi_verrentung_alter=kombi_alt)),
+    ]
+
+    alter_jahre = np.arange(int(renteneintritt_alter), int(renteneintritt_alter) + entn_j + 1, dtype=int)
+    _, surv_full, death_full = berechne_ueberlebenskurve(int(renteneintritt_alter), end_alter=int(renteneintritt_alter) + entn_j)
+    # Normalisiere Sterbewahrscheinlichkeiten auf 100 % bis max_alter
+    death_norm = death_full / max(1e-9, float(np.sum(death_full)))
+
+    ergebnisse: Dict[str, Dict[str, Any]] = {}
+    for lbl, ausz_m in modi_specs:
+        e = simuliere_pfad(
+            p_arr, y_arr, mo_arr, n_anspar_monate=n_anspar_m,
+            start_budget_real=start_budget_real, ziel_entnahme_real=ziel_entnahme_real,
+            renteneintritt_alter=renteneintritt_alter, makro=makro, steuer=steuer, kosten=kosten,
+            allokation=reine_aktien_allo, strategien_filter=[produkt_name],
+            record_monthly_full=True, auszahlung=ausz_m, record_monthly_cashflows=True,
+        )[produkt_name]
+
+        # Jahresraster (Alter Renteneintritt .. max_alter)
+        kum_ausz_r = np.zeros(entn_j + 1, dtype=float)
+        kum_ausz_n = np.zeros(entn_j + 1, dtype=float)
+        mon_rente_r = np.zeros(entn_j + 1, dtype=float)
+        mon_rente_n = np.zeros(entn_j + 1, dtype=float)
+        rest_tod_r = np.zeros(entn_j + 1, dtype=float)
+        rest_tod_n = np.zeros(entn_j + 1, dtype=float)
+
+        m_ar = e["m_ausz_netto_real"]
+        m_an = e["m_ausz_netto_nom"]
+        m_gr = e["m_garantie_rest_real"]
+        m_gn = e["m_garantie_rest_nom"]
+        m_nr = e["m_netto_real"]
+        m_nn = e["m_netto_nom"]
+
+        # Jahr 0 (Renteneintritt)
+        mon_rente_r[0] = float(m_ar[0]) if n_entn_m > 0 else 0.0
+        mon_rente_n[0] = float(m_an[0]) if n_entn_m > 0 else 0.0
+        rest_tod_r[0] = float(m_nr[n_anspar_m]) + (float(m_gr[0]) if n_entn_m > 0 else 0.0)
+        rest_tod_n[0] = float(m_nn[n_anspar_m]) + (float(m_gn[0]) if n_entn_m > 0 else 0.0)
+
+        for y_rel in range(1, entn_j + 1):
+            m_end = y_rel * 12
+            kum_ausz_r[y_rel] = float(np.sum(m_ar[:m_end]))
+            kum_ausz_n[y_rel] = float(np.sum(m_an[:m_end]))
+            # Mittlere Monatsrente im gerade abgelaufenen Altersjahr
+            mon_rente_r[y_rel] = float(np.mean(m_ar[m_end - 12 : m_end]))
+            mon_rente_n[y_rel] = float(np.mean(m_an[m_end - 12 : m_end]))
+            # Vererbbares Kapital bei Tod am Jahresende = freies Netto-Restkapital + Rest-Garantiezeit
+            rest_tod_r[y_rel] = float(m_nr[n_anspar_m + m_end]) + float(m_gr[m_end - 1])
+            rest_tod_n[y_rel] = float(m_nn[n_anspar_m + m_end]) + float(m_gn[m_end - 1])
+
+        ges_tod_r = kum_ausz_r + rest_tod_r
+        ges_tod_n = kum_ausz_n + rest_tod_n
+
+        # Sterbetafel-gewichteter Erwartungswert (ueber alle Sterbealter)
+        ew_ausz_r = float(np.sum(death_norm * kum_ausz_r))
+        ew_ausz_n = float(np.sum(death_norm * kum_ausz_n))
+        ew_ges_r = float(np.sum(death_norm * ges_tod_r))
+        ew_ges_n = float(np.sum(death_norm * ges_tod_n))
+
+        ergebnisse[lbl] = {
+            "kum_ausz_real": kum_ausz_r,
+            "kum_ausz_nom": kum_ausz_n,
+            "mon_rente_real": mon_rente_r,
+            "mon_rente_nom": mon_rente_n,
+            "rest_tod_real": rest_tod_r,
+            "rest_tod_nom": rest_tod_n,
+            "ges_tod_real": ges_tod_r,
+            "ges_tod_nom": ges_tod_n,
+            "ew_ausz_real": ew_ausz_r,
+            "ew_ausz_nom": ew_ausz_n,
+            "ew_ges_real": ew_ges_r,
+            "ew_ges_nom": ew_ges_n,
+            "start_rente_real": float(mon_rente_r[0]),
+            "start_rente_nom": float(mon_rente_n[0]),
+            "rente_85_real": float(mon_rente_r[min(entn_j, max(0, 85 - int(renteneintritt_alter)))]),
+            "rente_85_nom": float(mon_rente_n[min(entn_j, max(0, 85 - int(renteneintritt_alter)))]),
+            "rente_95_real": float(mon_rente_r[min(entn_j, max(0, 95 - int(renteneintritt_alter)))]),
+            "rente_95_nom": float(mon_rente_n[min(entn_j, max(0, 95 - int(renteneintritt_alter)))]),
+            "erschoepft_alter": (
+                float(renteneintritt_alter + e["erschoepft_monat"] / 12.0)
+                if e["erschoepft_monat"] is not None
+                else None
+            ),
+            "verrentung_rf_eff": e["verrentung_rf_eff"],
+            "verrentung_alter_eff": e["verrentung_alter_eff"],
+        }
+
+    # Break-even-Alter berechnen (ab wann Leibrente / Kombi den Entnahmeplan ueberholt)
+    lbl_entn = modi_specs[0][0]
+    lbl_lr = modi_specs[1][0]
+    lbl_kombi = modi_specs[2][0]
+
+    def _find_breakeven(arr_a: np.ndarray, arr_b: np.ndarray) -> Optional[int]:
+        for k in range(1, len(alter_jahre)):
+            if arr_a[k] > arr_b[k] * 1.002 + 500.0:
+                return int(alter_jahre[k])
+        return None
+
+    be_lr_ausz_r = _find_breakeven(ergebnisse[lbl_lr]["kum_ausz_real"], ergebnisse[lbl_entn]["kum_ausz_real"])
+    be_lr_ges_r = _find_breakeven(ergebnisse[lbl_lr]["ges_tod_real"], ergebnisse[lbl_entn]["ges_tod_real"])
+    be_kb_ausz_r = _find_breakeven(ergebnisse[lbl_kombi]["kum_ausz_real"], ergebnisse[lbl_entn]["kum_ausz_real"])
+    be_kb_ges_r = _find_breakeven(ergebnisse[lbl_kombi]["ges_tod_real"], ergebnisse[lbl_entn]["ges_tod_real"])
+
+    be_lr_ausz_n = _find_breakeven(ergebnisse[lbl_lr]["kum_ausz_nom"], ergebnisse[lbl_entn]["kum_ausz_nom"])
+    be_lr_ges_n = _find_breakeven(ergebnisse[lbl_lr]["ges_tod_nom"], ergebnisse[lbl_entn]["ges_tod_nom"])
+    be_kb_ausz_n = _find_breakeven(ergebnisse[lbl_kombi]["kum_ausz_nom"], ergebnisse[lbl_entn]["kum_ausz_nom"])
+    be_kb_ges_n = _find_breakeven(ergebnisse[lbl_kombi]["ges_tod_nom"], ergebnisse[lbl_entn]["ges_tod_nom"])
+
+    return {
+        "produkt": produkt_name,
+        "alter_jahre": alter_jahre,
+        "surv_prob": surv_full,
+        "death_prob": death_norm,
+        "renten_alter": int(renteneintritt_alter),
+        "kombi_alter": kombi_alt,
+        "lbl_entn": lbl_entn,
+        "lbl_lr": lbl_lr,
+        "lbl_kombi": lbl_kombi,
+        "ergebnisse": ergebnisse,
+        "breakeven_real": {
+            "lr_ausz": be_lr_ausz_r,
+            "lr_ges": be_lr_ges_r,
+            "kombi_ausz": be_kb_ausz_r,
+            "kombi_ges": be_kb_ges_r,
+        },
+        "breakeven_nom": {
+            "lr_ausz": be_lr_ausz_n,
+            "lr_ges": be_lr_ges_n,
+            "kombi_ausz": be_kb_ausz_n,
+            "kombi_ges": be_kb_ges_n,
+        },
+    }
 
 
 # =============================================================================
@@ -4583,6 +5018,167 @@ def plot_rechner_kapitalstock_verlauf_plotly(
     return fig
 
 
+def plot_leibrente_breakeven_plotly(cmp_data: Dict[str, Any], is_real: bool) -> go.Figure:
+    """
+    Zweispaltiger Direktvergleich Entnahmeplan vs. Leibrente vs. Kombi nach Lebensalter:
+    Links: Kumulierte Netto-Auszahlungen bis zum jeweiligen Lebensalter.
+    Rechts: Gesamtnutzen nach Steuern bei Tod im jeweiligen Alter (Auszahlungen + Restkapital/Garantiezeit).
+    """
+    alter = cmp_data["alter_jahre"]
+    surv_pct = cmp_data["surv_prob"] * 100.0
+    erg = cmp_data["ergebnisse"]
+    unit_lbl = "real, heutige Kaufkraft" if is_real else "nominal, künftige Euro"
+    be = cmp_data["breakeven_real"] if is_real else cmp_data["breakeven_nom"]
+
+    style_map = {
+        cmp_data["lbl_entn"]: ("#F59E0B", "solid"),
+        cmp_data["lbl_lr"]: ("#2DD4BF", "solid"),
+        cmp_data["lbl_kombi"]: ("#60A5FA", "dash"),
+    }
+
+    fig = make_subplots(
+        rows=1, cols=2,
+        horizontal_spacing=0.10,
+        subplot_titles=(
+            f"<b>Kumulierte Netto-Auszahlungen bis Alter X</b><br><span style='font-size:11.5px;color:#94A3B8'>Ohne Nachlass / Restkapital ({unit_lbl})</span>",
+            f"<b>Gesamtnutzen bei Tod im Alter X</b><br><span style='font-size:11.5px;color:#94A3B8'>Auszahlungen plus Restkapital bzw. Rest-Garantiezeit ({unit_lbl})</span>",
+        ),
+    )
+
+    k_ausz = "kum_ausz_real" if is_real else "kum_ausz_nom"
+    k_ges = "ges_tod_real" if is_real else "ges_tod_nom"
+
+    for lbl, (col, dsh) in style_map.items():
+        d = erg[lbl]
+        fig.add_trace(
+            go.Scatter(
+                x=alter,
+                y=d[k_ausz],
+                mode="lines",
+                name=lbl,
+                legendgroup=lbl,
+                line=dict(color=col, dash=dsh, width=2.7),
+                customdata=surv_pct,
+                hovertemplate="<b>" + lbl + "</b><br>Alter %{x} (Überlebensw.: %{customdata:.1f} %)<br>Kum. Netto-Auszahlungen: %{y:,.0f} Euro<extra></extra>",
+            ),
+            row=1, col=1,
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=alter,
+                y=d[k_ges],
+                mode="lines",
+                name=lbl,
+                legendgroup=lbl,
+                showlegend=False,
+                line=dict(color=col, dash=dsh, width=2.7),
+                customdata=surv_pct,
+                hovertemplate="<b>" + lbl + "</b><br>Alter %{x} (Überlebensw.: %{customdata:.1f} %)<br>Gesamtnutzen inkl. Nachlass: %{y:,.0f} Euro<extra></extra>",
+            ),
+            row=1, col=2,
+        )
+
+    if be["lr_ausz"] is not None:
+        fig.add_vline(
+            x=be["lr_ausz"], line_dash="dot", line_color="#2DD4BF", line_width=1.4, row=1, col=1,
+            annotation_text=f"Break-even Leibrente: Alter {be['lr_ausz']}",
+            annotation_position="top left",
+            annotation_font=dict(size=10.5, color="#5EEAD4"),
+        )
+    if be["lr_ges"] is not None:
+        fig.add_vline(
+            x=be["lr_ges"], line_dash="dot", line_color="#2DD4BF", line_width=1.4, row=1, col=2,
+            annotation_text=f"Break-even inkl. Nachlass: Alter {be['lr_ges']}",
+            annotation_position="top left",
+            annotation_font=dict(size=10.5, color="#5EEAD4"),
+        )
+
+    fig.update_layout(
+        template="plotly_dark",
+        separators=",.",
+        paper_bgcolor="#111827",
+        plot_bgcolor="#0F172A",
+        font=dict(family="Inter, Segoe UI, sans-serif", size=12, color="#E2E8F0"),
+        title=dict(
+            text=(
+                f"<b>Ewige Rente vs. Entnahmeplan ({cmp_data['produkt']})</b>"
+                f"<br><span style='font-size:12px;font-weight:normal;color:#94A3B8'>"
+                f"Ab welchem Lebensalter überholt die lebenslange Leibrente den Kapitalverzehr? | Darstellung: {unit_lbl}</span>"
+            ),
+            x=0.0, xanchor="left", y=0.965, yanchor="top",
+            font=dict(size=15, color="#F8FAFC"),
+        ),
+        height=540,
+        margin=dict(l=88, r=30, t=108, b=135),
+        hoverlabel=dict(bgcolor="#1E293B", bordercolor="#475569", font=dict(size=12, color="#F8FAFC")),
+        legend=dict(
+            orientation="h", yanchor="top", y=-0.22, xanchor="left", x=0.0,
+            bgcolor="#162032", bordercolor="#334155", borderwidth=1,
+            font=dict(size=11, color="#E2E8F0"),
+        ),
+    )
+    for ann in fig.layout.annotations:
+        if "Kumulierte" in ann.text or "Gesamtnutzen" in ann.text:
+            ann.yshift = 12
+            ann.font.size = 12.5
+            ann.font.color = "#F8FAFC"
+
+    fig.update_xaxes(title_text="Erreichtes Lebensalter (Jahre)", showgrid=True, gridcolor="#1F2937", linecolor="#334155", row=1, col=1)
+    fig.update_xaxes(title_text="Sterbealter (Jahre)", showgrid=True, gridcolor="#1F2937", linecolor="#334155", row=1, col=2)
+    fig.update_yaxes(title_text="Euro", tickformat=",.0f", rangemode="tozero", showgrid=True, gridcolor="#1F2937", linecolor="#334155", row=1, col=1)
+    fig.update_yaxes(title_text="Euro", tickformat=",.0f", rangemode="tozero", showgrid=True, gridcolor="#1F2937", linecolor="#334155", row=1, col=2)
+    return fig
+
+
+def plot_leibrente_kaufkraft_plotly(cmp_data: Dict[str, Any], is_real: bool) -> go.Figure:
+    """Zeigt die monatliche Netto-Rente (Kaufkraft oder nominal) nach Lebensalter fuer alle 3 Auszahlungsformen."""
+    alter = cmp_data["alter_jahre"]
+    surv_pct = cmp_data["surv_prob"] * 100.0
+    erg = cmp_data["ergebnisse"]
+    unit_lbl = "real, heutige Kaufkraft" if is_real else "nominal, künftige Euro"
+    k_mon = "mon_rente_real" if is_real else "mon_rente_nom"
+
+    style_map = {
+        cmp_data["lbl_entn"]: ("#F59E0B", "solid"),
+        cmp_data["lbl_lr"]: ("#2DD4BF", "solid"),
+        cmp_data["lbl_kombi"]: ("#60A5FA", "dash"),
+    }
+
+    fig = go.Figure()
+    for lbl, (col, dsh) in style_map.items():
+        d = erg[lbl]
+        fig.add_trace(
+            go.Scatter(
+                x=alter,
+                y=d[k_mon],
+                mode="lines",
+                name=lbl,
+                line=dict(color=col, dash=dsh, width=2.8),
+                customdata=surv_pct,
+                hovertemplate="%{y:,.0f} Euro/Monat (Überlebensw.: %{customdata:.1f} %)",
+            )
+        )
+
+    fig.add_vline(
+        x=cmp_data["kombi_alter"], line_dash="dot", line_color="#60A5FA", line_width=1.3,
+        annotation_text=f"Kombi-Verrentung: Alter {cmp_data['kombi_alter']}",
+        annotation_position="top right",
+        annotation_font=dict(size=10.5, color="#93C5FD"),
+    )
+
+    layout = _base_plotly_layout(
+        title_main=f"Monatliche Netto-Rente im Lebensverlauf ({cmp_data['produkt']})",
+        title_sub=f"Entwicklung der monatlichen Netto-Zahlung bis Alter {int(alter[-1])} | Darstellung: {unit_lbl}",
+        x_title="Lebensalter (Jahre)",
+        y_title=f"Monatliche Netto-Rente ({unit_lbl})",
+        height=470, bottom_margin=145, legend_y=-0.26,
+    )
+    layout["yaxis"]["ticksuffix"] = " Euro"
+    layout["yaxis"]["rangemode"] = "tozero"
+    fig.update_layout(**layout)
+    return fig
+
+
 # =============================================================================
 # 7. PRODUKT-DOSSIERS (TIEFENANALYSE STEUERN, LIVE-RECHENBEISPIELE & TEXTUMBRUCH)
 # =============================================================================
@@ -4664,7 +5260,7 @@ def render_produkt_detailseite(
     plan_txt = beschreibe_umschichtungsplan(allokation)
 
     # Live-Steuer- und Beispielwerte aus aktuellen Reglern & Simulation
-    ea_ratio = ERTRAGSANTEIL_TABELLE.get(renten_alter, 0.17)
+    ea_ratio = ertragsanteil_fuer_alter(renten_alter)
     est_eff_alt_av = berechne_eff_est_satz_alter(steuer, 12.0 * ziel_entnahme_real * 0.85, False)
     est_eff_alt_s3 = berechne_eff_est_satz_alter(steuer, 12.0 * ziel_entnahme_real * 0.35, False)
     eff_etf_tax_r = (1.0 - steuer.teilfreistellung_depot) * steuer.abgeltungssteuer
@@ -5652,7 +6248,7 @@ def main() -> None:
             "Aktien-Inflations-Zins-Kopplung (Stagflations-Realismus)", value=True,
             help=(
                 "Verknüpft schwache Börsenjahre leicht negativ mit Inflationsschocks und lässt Notenbank-/Tagesgeldzinsen auf Inflation und Rezession reagieren "
-                "(wirkt bei aktivierten dynamischen Makro-Zyklen unter Punkt 4)."
+                "(wirkt bei aktivierten dynamischen Makro-Zyklen unter Punkt 5)."
             ),
         )
         boot_stresstest = st.selectbox(
@@ -5732,7 +6328,76 @@ def main() -> None:
             ),
         )
 
-    with st.sidebar.expander("3. Portfolio-Gewichtung und Umschichtung (Methoden A und B)", expanded=False):
+    with st.sidebar.expander("3. Auszahlungsform und ewige Rente (Leibrente)", expanded=True):
+        ausz_modus_lbl = st.radio(
+            "Auszahlungsform im Ruhestand",
+            [
+                "Entnahmeplan (Kapital bleibt investiert)",
+                "Lebenslange Leibrente ab Rentenbeginn",
+                "Kombi: Entnahmeplan, dann Leibrente",
+            ],
+            index=0,
+            key="sb_ausz_modus",
+            help=(
+                "Steuert global für alle Simulationen, wie verrentbare Produkte (AV-Depot, Nettopolice, HARF22 und AV-Kern im Hybrid) ausgezahlt werden. "
+                "Das freie ETF-Depot bleibt mangels integrierter Verrentung immer im flexiblen Entnahmeplan."
+            ),
+        )
+        ausz_modus_code = (
+            "leibrente"
+            if ausz_modus_lbl.startswith("Lebenslange")
+            else ("kombi" if ausz_modus_lbl.startswith("Kombi") else "entnahmeplan")
+        )
+        kombi_verrent_alter = _slider_mit_eingabe(
+            "Verrentungsalter im Kombi-Modus (Jahre)",
+            min(85, int(boot_renten_alter) + 1),
+            90,
+            min(90, max(int(boot_renten_alter) + 1, 75)),
+            1,
+            key="sb_kombi_alter",
+            unit="J.",
+            disabled=(ausz_modus_code != "kombi"),
+            help_text=(
+                "Bis zu diesem Alter wird flexibel aus dem investierten ETF entnommen; danach wird das verbleibende Guthaben "
+                "lebenslang verrentet. Vorteil: niedrigerer Ertragsanteil (§ 22 EStG, z. B. 11 % mit 75 statt 17 % mit 67) und höherer Rentenfaktor."
+            ),
+        )
+        leibrente_dyn_pct = _slider_mit_eingabe(
+            "Jährliche Steigerung der Leibrente (% p.a.)",
+            0.0, 5.0, 1.5, 0.1,
+            key="sb_lr_dyn",
+            exact_step=0.05, unit="%", fmt="%.2f",
+            help_text=(
+                "Jährliche Anpassung der laufenden Leibrente (Überschussbeteiligung / Teildynamik). "
+                "0,0 % = rein nominal garantierte Rente (realer Kaufkraftverlust durch Inflation); 1,5 % = vorsichtige Teildynamik; 2,0 % = voller Inflationsausgleich."
+            ),
+        )
+        rentengarantie_j = _slider_mit_eingabe(
+            "Rentengarantiezeit für Todesfallschutz (Jahre)",
+            0, 25, 10, 1,
+            key="sb_lr_garantie",
+            unit="J.",
+            help_text=(
+                "Zeitraum ab Verrentung, in dem ausstehende Renten im frühen Todesfall an Hinterbliebene weitergezahlt werden. "
+                "Wird in der Break-even- und Sterbetafel-Auswertung (Reiter 1, Abschnitt 6) als vererbbarer Restwert berücksichtigt."
+            ),
+        )
+        altersanpassung_rf = st.checkbox(
+            "Rentenfaktor bei späterer Verrentung aktuariell erhöhen (Kombi)",
+            value=True,
+            help=(
+                "Wenn im Kombi-Modus z. B. erst mit 75 statt 67 verrentet wird, steigt der Rentenfaktor realistisch entsprechend der kürzeren "
+                "statistischen Restlebenserwartung (über das Verhältnis der Leibrenten-Barwertfaktoren)."
+            ),
+        )
+        if ausz_modus_code != "entnahmeplan":
+            v_info_alt = int(boot_renten_alter) if ausz_modus_code == "leibrente" else int(kombi_verrent_alter)
+            st.caption(
+                f"Verrentung ab Alter {v_info_alt} → Ertragsanteil § 22 EStG: {_fmt_pct(ertragsanteil_fuer_alter(v_info_alt), 0)} | "
+                f"Freies ETF-Depot bleibt im Entnahmeplan."
+            )
+
+    with st.sidebar.expander("4. Portfolio-Gewichtung und Umschichtung (Methoden A und B)", expanded=False):
         aktien_einzahl_pct = _slider_mit_eingabe(
             "Aktienquote MSCI World Einzahlphase (%)", 0, 100, 100, 5, key="sb_aktien_ein",
             exact_step=1, unit="%",
@@ -5791,7 +6456,7 @@ def main() -> None:
             ),
         )
 
-    with st.sidebar.expander("4. Realistische Makro-Zyklen und Steuerdynamik (abwählbar)", expanded=False):
+    with st.sidebar.expander("5. Realistische Makro-Zyklen und Steuerdynamik (abwählbar)", expanded=False):
         st.caption("Alle realistischen Erweiterungen können hier einzeln aktiviert oder wieder abgewählt werden.")
         dyn_makro_aktiv = st.checkbox(
             "Dynamische Zins-, Inflations- und Dividendenzyklen", value=True,
@@ -5841,7 +6506,7 @@ def main() -> None:
             help_text="Pauschaler Aufschlag in Prozentpunkten auf den persönlichen Einkommensteuersatz im Ruhestand ab dem Reformjahr.",
         )
 
-    with st.sidebar.expander("5. Steuern (Basisparameter)", expanded=False):
+    with st.sidebar.expander("6. Steuern (Basisparameter)", expanded=False):
         st_anspar_pct = _slider_mit_eingabe(
             "Grenzsteuersatz Ansparphase (%)", 0, 50, 42, 1, key="sb_st_anspar",
             unit="%",
@@ -5854,7 +6519,7 @@ def main() -> None:
             "Pauschaler Steuersatz im Alter (%)", 0, 50, 35, 1, key="sb_st_alter",
             unit="%", disabled=prog_est_aktiv,
             help_text=(
-                "Flacher Einkommensteuersatz in der Auszahlphase – wird nur verwendet, wenn der progressive § 32a-Tarif unter Punkt 4 deaktiviert ist."
+                "Flacher Einkommensteuersatz in der Auszahlphase – wird nur verwendet, wenn der progressive § 32a-Tarif unter Punkt 5 deaktiviert ist."
             ),
         )
         soli_auf_est = st.checkbox(
@@ -5910,7 +6575,7 @@ def main() -> None:
             ),
         )
 
-    with st.sidebar.expander("6. Produktkosten und Rentenfaktoren", expanded=False):
+    with st.sidebar.expander("7. Produktkosten und Rentenfaktoren", expanded=False):
         st.markdown("**Allgemeine ETF- und Depotkosten**")
         ter_pct = _slider_mit_eingabe(
             "Jährliche Fondskosten ETF – TER (%)", 0.0, 2.50, 0.20, 0.01, key="sb_ter",
@@ -6052,7 +6717,7 @@ def main() -> None:
             ),
         )
 
-    with st.sidebar.expander("7. Datenquelle (Ursprungsdatei oder Upload)", expanded=False):
+    with st.sidebar.expander("8. Datenquelle (Ursprungsdatei oder Upload)", expanded=False):
         upload_file = st.file_uploader(
             "Eigene Kursdatei hochladen (optional)", type=["xlsx", "xls", "csv"],
             help="Optionaler Upload einer eigenen historischen Kurszeitreihe (Spalten 'Date' und 'Open' oder erste zwei Spalten).",
@@ -6160,18 +6825,23 @@ def main() -> None:
         "skalierung": float(skalierung),
         "bereinige_spikes": bool(bereinige_spikes),
         "dividenden_pct": float(dividenden_pct),
+        "ausz_modus_code": str(ausz_modus_code),
+        "kombi_verrent_alter": int(kombi_verrent_alter),
+        "leibrente_dyn_pct": float(leibrente_dyn_pct),
+        "rentengarantie_j": int(rentengarantie_j),
+        "altersanpassung_rf": bool(altersanpassung_rf),
         "upload_sig": (upload_file.name, int(upload_file.size)) if upload_file is not None else None,
     }
 
-    if "applied_cfg_v14" not in st.session_state:
-        st.session_state["applied_cfg_v14"] = draft_cfg.copy()
+    if "applied_cfg_v15" not in st.session_state:
+        st.session_state["applied_cfg_v15"] = draft_cfg.copy()
 
     ist_manuell = update_mode.startswith("Manuell")
     if not ist_manuell:
-        st.session_state["applied_cfg_v14"] = draft_cfg.copy()
+        st.session_state["applied_cfg_v15"] = draft_cfg.copy()
         hat_offene_aenderungen = False
     else:
-        hat_offene_aenderungen = (draft_cfg != st.session_state["applied_cfg_v14"])
+        hat_offene_aenderungen = (draft_cfg != st.session_state["applied_cfg_v15"])
         with sb_apply_slot.container():
             if st.button(
                 "Änderungen übernehmen & neu berechnen",
@@ -6180,7 +6850,7 @@ def main() -> None:
                 use_container_width=True,
                 disabled=not hat_offene_aenderungen,
             ):
-                st.session_state["applied_cfg_v14"] = draft_cfg.copy()
+                st.session_state["applied_cfg_v15"] = draft_cfg.copy()
                 st.rerun()
             if hat_offene_aenderungen:
                 st.caption("Offene Parameter-Änderungen – klicke oben zum Aktualisieren.")
@@ -6193,10 +6863,10 @@ def main() -> None:
                 key="sb_apply_bottom",
                 use_container_width=True,
             ):
-                st.session_state["applied_cfg_v14"] = draft_cfg.copy()
+                st.session_state["applied_cfg_v15"] = draft_cfg.copy()
                 st.rerun()
 
-    cfg = st.session_state["applied_cfg_v14"]
+    cfg = st.session_state["applied_cfg_v15"]
 
     # Aktive (uebernommene) Simulationsvariablen aus cfg entpacken
     det_rendite_pct = cfg["det_rendite_pct"]
@@ -6275,6 +6945,19 @@ def main() -> None:
     skalierung = cfg["skalierung"]
     bereinige_spikes = cfg["bereinige_spikes"]
     dividenden_pct = cfg["dividenden_pct"]
+    ausz_modus_code = cfg["ausz_modus_code"]
+    kombi_verrent_alter = cfg["kombi_verrent_alter"]
+    leibrente_dyn_pct = cfg["leibrente_dyn_pct"]
+    rentengarantie_j = cfg["rentengarantie_j"]
+    altersanpassung_rf = cfg["altersanpassung_rf"]
+
+    auszahlung = AuszahlungsOptionen(
+        modus=ausz_modus_code,
+        kombi_verrentung_alter=int(kombi_verrent_alter),
+        leibrente_dynamik_pa=leibrente_dyn_pct / 100.0,
+        rentengarantiezeit_jahre=int(rentengarantie_j),
+        altersanpassung_rf_aktiv=bool(altersanpassung_rf),
+    )
 
     makro = MakroParameter(
         inflation_pa=inflation_pct / 100.0,
@@ -6351,37 +7034,44 @@ def main() -> None:
         return lade_historische_kurse(pf, pf, sh, sk, div, sp)
 
     @st.cache_data(show_spinner="Berechne deterministischen Basisverlauf...")
-    def _c_det(r_pa: float, aj: int, ej: int, sb: float, ze: float, ra: int, m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten, _v: str = CACHE_VERSION):
-        return berechne_deterministischen_basisverlauf(r_pa, aj, ej, sb, ze, ra, m, st_p, k_p)
+    def _c_det(r_pa: float, aj: int, ej: int, sb: float, ze: float, ra: int, m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten, ausz: AuszahlungsOptionen, _v: str = CACHE_VERSION):
+        return berechne_deterministischen_basisverlauf(r_pa, aj, ej, sb, ze, ra, m, st_p, k_p, auszahlung=ausz)
 
     @st.cache_data(show_spinner="Berechne deterministischen Sparraten- und Rentenrechner...")
     def _c_det_calc(
         r_pa: float, aj: int, ej: int, ra: int, m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten,
-        akt_spar: float, wunsch_r: float, ziel_rest: float, _v: str = CACHE_VERSION,
+        akt_spar: float, wunsch_r: float, ziel_rest: float, ausz: AuszahlungsOptionen, _v: str = CACHE_VERSION,
     ):
         return berechne_deterministischen_zielrechner(
-            r_pa, aj, ej, ra, m, st_p, k_p, akt_spar, wunsch_r, ziel_rest
+            r_pa, aj, ej, ra, m, st_p, k_p, akt_spar, wunsch_r, ziel_rest, auszahlung=ausz
         )
 
     @st.cache_data(show_spinner="Berechne Tornado-Einflussanalyse...")
     def _c_tornado(
         r_pa: float, aj: int, ej: int, sb: float, ze: float, ra: int,
         m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten,
-        prod_a: str, prod_b: Optional[str] = None, _v: str = CACHE_VERSION,
+        prod_a: str, prod_b: Optional[str] = None, ausz: AuszahlungsOptionen = AuszahlungsOptionen(), _v: str = CACHE_VERSION,
     ):
-        return berechne_tornado_analyse(r_pa, aj, ej, sb, ze, ra, m, st_p, k_p, prod_a, prod_b)
+        return berechne_tornado_analyse(r_pa, aj, ej, sb, ze, ra, m, st_p, k_p, prod_a, prod_b, auszahlung=ausz)
+
+    @st.cache_data(show_spinner="Berechne Vergleich Ewige Rente vs. Entnahmeplan...")
+    def _c_leibrente_cmp(
+        prod: str, r_pa: float, aj: int, ra: int, sb: float, ze: float,
+        m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten, ausz: AuszahlungsOptionen, _v: str = CACHE_VERSION,
+    ):
+        return berechne_leibrente_vs_entnahme_vergleich(prod, r_pa, aj, ra, sb, ze, m, st_p, k_p, ausz, max_alter=105)
 
     @st.cache_data(show_spinner="Berechne rollierende historische Zeitfenster...")
-    def _c_roll(km: pd.Series, aj: int, ej: int, sm: int, sb: float, ze: float, ra: int, m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten, allo: PortfolioAllokation, _v: str = CACHE_VERSION):
-        return berechne_rollierende_analyse(km, aj, ej, sm, sb, ze, ra, m, st_p, k_p, allo)
+    def _c_roll(km: pd.Series, aj: int, ej: int, sm: int, sb: float, ze: float, ra: int, m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten, allo: PortfolioAllokation, ausz: AuszahlungsOptionen, _v: str = CACHE_VERSION):
+        return berechne_rollierende_analyse(km, aj, ej, sm, sb, ze, ra, m, st_p, k_p, allo, auszahlung=ausz)
 
     @st.cache_data(show_spinner="Berechne Block-Bootstrap-Pfade...")
-    def _c_boot(km: pd.Series, sa: int, ra: int, ea: int, npf: int, bm: int, sb: float, ze: float, m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten, allo: PortfolioAllokation, kal: BootstrapKalibrierung, sd: int, _v: str = CACHE_VERSION):
-        return berechne_bootstrap_analyse(km, sa, ra, ea, npf, bm, sb, ze, m, st_p, k_p, allo, kal, sd)
+    def _c_boot(km: pd.Series, sa: int, ra: int, ea: int, npf: int, bm: int, sb: float, ze: float, m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten, allo: PortfolioAllokation, kal: BootstrapKalibrierung, sd: int, ausz: AuszahlungsOptionen, _v: str = CACHE_VERSION):
+        return berechne_bootstrap_analyse(km, sa, ra, ea, npf, bm, sb, ze, m, st_p, k_p, allo, kal, sd, auszahlung=ausz)
 
     @st.cache_data(show_spinner="Berechne Produkt-Sensitivitäten für die Dossiers...")
-    def _c_dossier_sens(r_pa: float, aj: int, ej: int, sb: float, ze: float, ra: int, m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten, allo: PortfolioAllokation, _v: str = CACHE_VERSION):
-        return berechne_dossier_sensitivitaeten(r_pa, aj, ej, sb, ze, ra, m, st_p, k_p, allo)
+    def _c_dossier_sens(r_pa: float, aj: int, ej: int, sb: float, ze: float, ra: int, m: MakroParameter, st_p: SteuerParameter, k_p: ProduktKosten, allo: PortfolioAllokation, ausz: AuszahlungsOptionen, _v: str = CACHE_VERSION):
+        return berechne_dossier_sensitivitaeten(r_pa, aj, ej, sb, ze, ra, m, st_p, k_p, allo, auszahlung=ausz)
 
     try:
         if upload_file is not None and cfg["upload_sig"] is not None:
@@ -6396,7 +7086,7 @@ def main() -> None:
             quellen_name = Path(excel_pfad).name
     except Exception as exc:
         st.error(f"Fehler beim Laden der Kursdatei: {exc}")
-        st.info("Tipp: Lege die Excel-/CSV-Datei neben app.py ab oder lade sie links unter Punkt 7 hoch.")
+        st.info("Tipp: Lege die Excel-/CSV-Datei neben app.py ab oder lade sie links unter Punkt 8 hoch.")
         st.stop()
 
     # --- KOPFBEREICH ---
@@ -6411,7 +7101,7 @@ def main() -> None:
             unsafe_allow_html=True,
         )
         if cm_2.button("Änderungen übernehmen", type="primary", key="main_apply_btn", use_container_width=True):
-            st.session_state["applied_cfg_v14"] = draft_cfg.copy()
+            st.session_state["applied_cfg_v15"] = draft_cfg.copy()
             st.rerun()
 
     c_head1, c_head2 = st.columns([2.4, 1.2])
@@ -6429,7 +7119,18 @@ def main() -> None:
     hat_umsch = abs(allokation.aktienquote_einzahl - allokation.aktienquote_auszahl) > 1e-6
     plan_txt = beschreibe_umschichtungsplan(allokation)
 
+    ausz_badge_txt = (
+        f"Auszahlung: Leibrente ab {boot_renten_alter} (+{leibrente_dyn_pct:.1f} % p.a.)".replace(".", ",")
+        if ausz_modus_code == "leibrente"
+        else (
+            f"Auszahlung: Kombi (Leibrente ab {kombi_verrent_alter}, +{leibrente_dyn_pct:.1f} %)".replace(".", ",")
+            if ausz_modus_code == "kombi"
+            else "Auszahlung: Entnahmeplan"
+        )
+    )
+    ausz_txt = beschreibe_auszahlungsmodus(auszahlung, int(boot_renten_alter))
     badges = [
+        (ausz_badge_txt, ausz_modus_code != "entnahmeplan"),
         ("Aktualisierung: Manuell" if ist_manuell else "Aktualisierung: Automatisch", ist_manuell),
         ("Makro-Zyklen: Dynamisch" if dyn_makro_aktiv else "Makro-Zyklen: Konstant", dyn_makro_aktiv),
         (f"ESt im Alter: Progressiv (§ 32a über {sonst_einkommen_real:,.0f} Euro)".replace(",", ".") if prog_est_aktiv else f"ESt im Alter: Flach ({st_alter_pct:.0f} %)", prog_est_aktiv),
@@ -6466,13 +7167,13 @@ def main() -> None:
     det_res, det_jahre_x = _c_det(
         det_rendite_pct / 100.0, det_anspar_j, det_entn_j,
         det_spar_tab1, det_rente_tab1, int(boot_renten_alter),
-        makro, steuer, kosten,
+        makro, steuer, kosten, auszahlung,
     )
     if det_override_aktiv:
         det_res_dossiers, det_jahre_x_dossiers = _c_det(
             det_rendite_pct / 100.0, det_anspar_j, det_entn_j,
             float(start_budget_real), float(ziel_entnahme_real), int(boot_renten_alter),
-            makro, steuer, kosten,
+            makro, steuer, kosten, auszahlung,
         )
     else:
         det_res_dossiers, det_jahre_x_dossiers = det_res, det_jahre_x
@@ -6481,7 +7182,7 @@ def main() -> None:
         roll_data = _c_roll(
             kurse_m, roll_anspar_j, roll_entn_j, int(roll_step_m),
             float(start_budget_real), float(ziel_entnahme_real), int(boot_renten_alter),
-            makro, steuer, kosten, allokation,
+            makro, steuer, kosten, allokation, auszahlung,
         )
         roll_error = None
     except ValueError as exc:
@@ -6491,7 +7192,7 @@ def main() -> None:
     boot_data = _c_boot(
         kurse_m, int(boot_start_alter), int(boot_renten_alter), int(boot_end_alter),
         int(boot_n_pfade), int(boot_block_m), float(start_budget_real), float(ziel_entnahme_real),
-        makro, steuer, kosten, allokation, kalibrierung, int(boot_seed),
+        makro, steuer, kosten, allokation, kalibrierung, int(boot_seed), auszahlung,
     )
 
     # =========================================================================
@@ -6562,7 +7263,7 @@ def main() -> None:
 
             det_calc_res = _c_det_calc(
                 det_rendite_pct / 100.0, det_anspar_j, det_entn_j, int(boot_renten_alter),
-                makro, steuer, kosten, float(dc_in_spar), float(dc_in_rente), float(dc_ziel_rest),
+                makro, steuer, kosten, float(dc_in_spar), float(dc_in_rente), float(dc_ziel_rest), auszahlung,
             )
             raw_dc = det_calc_res["raw"]
             dc_ref_m = raw_dc[dc_ref_prod]
@@ -6674,7 +7375,7 @@ def main() -> None:
             f'Ziel-Rente: <b>{_fmt_eur(det_rente_tab1)} pro Monat (real)</b> '
             f'(entspricht bei im Mittel {_fmt_num(inflation_pct, 1)} Prozent Inflation nominal rund <b>{_fmt_eur(det_rente_tab1 * infl_start)}</b> zu '
             f'Rentenbeginn und <b>{_fmt_eur(det_rente_tab1 * infl_ende)}</b> am Ende). '
-            f'Alle Werte werden einheitlich in <b>{darstellung}</b> ausgewiesen.</div>',
+            f'<b>Auszahlungsform:</b> {ausz_txt} Alle Werte werden einheitlich in <b>{darstellung}</b> ausgewiesen.</div>',
             unsafe_allow_html=True,
         )
 
@@ -6726,7 +7427,22 @@ def main() -> None:
                 f"Netto-Endvermögen am Laufzeitende (Euro, {unit_short})": round(r["rest_netto_real"] if is_real else r["rest_netto_nom"]),
                 f"Gesamtauszahlungen plus Endvermögen nach Steuern (Euro, {unit_short})": round(r[g_key]),
                 f"Start-Leibrente pro Monat nach Steuern (Euro, {unit_short})": round(lr_val) if lr_val is not None else None,
-                "Status in der Auszahlphase": "Stabil über gesamte Dauer" if r["erschoepft_monat"] is None else f"Erschöpft nach {r['erschoepft_monat'] / 12:.1f} Jahren",
+                "Status in der Auszahlphase": (
+                    (
+                        f"Lebenslange Leibrente ab Alter {r['verrentung_alter_eff']} (0 % Ausfall"
+                        + (", Wunschrente voll gedeckt)" if r["wunschrente_unterdeckt_monat"] is None else ", zeitweise unter Wunschrente)")
+                    )
+                    if (r.get("ist_verrentet") and s != "Hybrid (Altersvorsorgedepot und ETF)")
+                    else (
+                        f"AV-Leibrente + ETF-Entnahme stabil"
+                        if (r.get("ist_verrentet") and r["erschoepft_monat"] is None)
+                        else (
+                            "Stabil über gesamte Dauer"
+                            if r["erschoepft_monat"] is None
+                            else f"Erschöpft nach {r['erschoepft_monat'] / 12:.1f} Jahren"
+                        )
+                    )
+                ),
             })
         st.dataframe(pd.DataFrame(det_rows), use_container_width=True, hide_index=True)
 
@@ -6751,7 +7467,7 @@ def main() -> None:
             det_rendite_pct / 100.0, det_anspar_j, det_entn_j,
             det_spar_tab1, det_rente_tab1, int(boot_renten_alter),
             makro, steuer, kosten,
-            prod_a=tornado_single_prod, prod_b=None,
+            prod_a=tornado_single_prod, prod_b=None, ausz=auszahlung,
         )
         st.plotly_chart(
             plot_tornado_einfluss_plotly(df_tornado_single, tornado_single_prod, is_real, produkt_b=None),
@@ -6802,12 +7518,115 @@ def main() -> None:
                 det_rendite_pct / 100.0, det_anspar_j, det_entn_j,
                 det_spar_tab1, det_rente_tab1, int(boot_renten_alter),
                 makro, steuer, kosten,
-                prod_a=cmp_prod_a, prod_b=cmp_prod_b,
+                prod_a=cmp_prod_a, prod_b=cmp_prod_b, ausz=auszahlung,
             )
             st.plotly_chart(
                 plot_tornado_einfluss_plotly(df_tornado_cmp, cmp_prod_a, is_real, produkt_b=cmp_prod_b),
                 use_container_width=True, config=PLOTLY_CONFIG, theme=None,
             )
+
+
+        st.header(f"6. Ewige Rente vs. Entnahmeplan: Break-even-Alter und Sterbetafel ({darstellung})")
+        st.markdown(
+            _step_html(
+                "Direktvergleich aller drei Auszahlungsformen bis Alter 105",
+                "Wähle ein verrentbares Produkt. Die Auswertung vergleicht bei identischer Ansparphase "
+                "<b>Entnahmeplan</b>, <b>lebenslange Leibrente ab Rentenbeginn</b> und die <b>Kombi-Strategie</b> "
+                "(Entnahmeplan bis Zielalter, danach Verrentung) über alle Lebensalter bis 105 Jahre – "
+                "einschließlich Break-even-Alter, monatlicher Kaufkraft und sterbetafelgewichteter Erwartungsrendite.",
+            ),
+            unsafe_allow_html=True,
+        )
+        verrentbare_produkte = [
+            "Schicht 3 Nettopolice",
+            "Altersvorsorgedepot komplett",
+            "Hybrid (Altersvorsorgedepot und ETF)",
+            "HARF22 Bruttopolice",
+        ]
+        lr_cmp_prod = st.selectbox(
+            "Verrentbares Produkt für den Vergleich wählen",
+            verrentbare_produkte,
+            index=0,
+            key="det_lr_cmp_prod",
+        )
+        cmp_data = _c_leibrente_cmp(
+            lr_cmp_prod,
+            det_rendite_pct / 100.0,
+            det_anspar_j,
+            int(boot_renten_alter),
+            det_spar_tab1,
+            det_rente_tab1,
+            makro,
+            steuer,
+            kosten,
+            auszahlung,
+        )
+        be_now = cmp_data["breakeven_real"] if is_real else cmp_data["breakeven_nom"]
+        erg_cmp = cmp_data["ergebnisse"]
+        d_entn = erg_cmp[cmp_data["lbl_entn"]]
+        d_lr = erg_cmp[cmp_data["lbl_lr"]]
+        d_kb = erg_cmp[cmp_data["lbl_kombi"]]
+
+        be_ausz_txt = f"Alter {be_now['lr_ausz']}" if be_now["lr_ausz"] is not None else "Nicht bis 105"
+        be_ges_txt = f"Alter {be_now['lr_ges']}" if be_now["lr_ges"] is not None else "Nicht bis 105"
+        ew_k = "ew_ges_real" if is_real else "ew_ges_nom"
+        sr_k = "start_rente_real" if is_real else "start_rente_nom"
+
+        _render_kpi_grid([
+            (
+                f"Start-Leibrente ({'real' if is_real else 'nominal'})",
+                f"{_fmt_eur(d_lr[sr_k])}/Monat",
+                f"Steigt um {_fmt_pct(auszahlung.leibrente_dynamik_pa, 1)} p.a. | Alter 85: {_fmt_eur(d_lr['rente_85_real' if is_real else 'rente_85_nom'])}/M.",
+                False,
+            ),
+            (
+                "Break-even Leibrente (reine Auszahlungen)",
+                be_ausz_txt,
+                f"Kombi-Break-even: {'Alter ' + str(be_now['kombi_ausz']) if be_now['kombi_ausz'] is not None else 'Nicht bis 105'} (gegen Entnahmeplan)",
+                False,
+            ),
+            (
+                "Break-even inkl. Nachlass & Garantiezeit",
+                be_ges_txt,
+                f"Berücksichtigt {auszahlung.rentengarantiezeit_jahre} J. Rentengarantiezeit vs. freies Restkapital",
+                False,
+            ),
+            (
+                f"Erwartungsnutzen nach Sterbetafel ({unit_short})",
+                _fmt_eur(max(d_entn[ew_k], d_lr[ew_k], d_kb[ew_k])),
+                f"Entnahmeplan: {_fmt_eur(d_entn[ew_k])} | Leibrente: {_fmt_eur(d_lr[ew_k])} | Kombi: {_fmt_eur(d_kb[ew_k])}",
+                True,
+            ),
+        ])
+
+        st.plotly_chart(
+            plot_leibrente_breakeven_plotly(cmp_data, is_real),
+            use_container_width=True, config=PLOTLY_CONFIG, theme=None,
+        )
+        st.plotly_chart(
+            plot_leibrente_kaufkraft_plotly(cmp_data, is_real),
+            use_container_width=True, config=PLOTLY_CONFIG, theme=None,
+        )
+
+        # Kompakte Sterbetafel- & Meilenstein-Tabelle
+        ms_alter = [a for a in [75, 80, 85, 90, 95, 100] if a > int(boot_renten_alter)]
+        k_ausz_m = "kum_ausz_real" if is_real else "kum_ausz_nom"
+        k_ges_m = "ges_tod_real" if is_real else "ges_tod_nom"
+        cmp_rows = []
+        for a_ms in ms_alter:
+            idx_a = int(a_ms - int(boot_renten_alter))
+            if 0 <= idx_a < len(cmp_data["alter_jahre"]):
+                cmp_rows.append({
+                    "Erreichtes Alter": f"{a_ms} Jahre",
+                    f"Überlebenswahrsch. ab {boot_renten_alter}": f"{cmp_data['surv_prob'][idx_a] * 100:.1f} %".replace(".", ","),
+                    f"Entnahmeplan Auszahlungen ({unit_short})": round(d_entn[k_ausz_m][idx_a]),
+                    f"Leibrente Auszahlungen ({unit_short})": round(d_lr[k_ausz_m][idx_a]),
+                    f"Kombi Auszahlungen ({unit_short})": round(d_kb[k_ausz_m][idx_a]),
+                    f"Entnahmeplan inkl. Nachlass ({unit_short})": round(d_entn[k_ges_m][idx_a]),
+                    f"Leibrente inkl. Garantie ({unit_short})": round(d_lr[k_ges_m][idx_a]),
+                    f"Kombi inkl. Nachlass/Gar. ({unit_short})": round(d_kb[k_ges_m][idx_a]),
+                })
+        st.dataframe(pd.DataFrame(cmp_rows), use_container_width=True, hide_index=True)
 
     # =========================================================================
     # REITER 2: METHODE A – ROLLIERENDE STARTMONATE
@@ -6816,7 +7635,7 @@ def main() -> None:
         st.markdown(
             _step_html(
                 "Methode A: Rollierende historische Startmonate",
-                f"<b>Aktiver Umschichtungsplan:</b> {plan_txt}<br>"
+                f"<b>Auszahlungsform:</b> {ausz_txt}<br><b>Aktiver Umschichtungsplan:</b> {plan_txt}<br>"
                 f"<b>Tagesgeld-Verzinsung (Zielwert):</b> {tagesgeld_zins_pct:.2f} Prozent p.a. | "
                 f"<b>Makro-Zyklen:</b> {'Dynamisch' if dyn_makro_aktiv else 'Konstant'} | "
                 f"<b>Ruhestands-ESt:</b> {'Progressiv (§ 32a EStG)' if prog_est_aktiv else f'Flach ({st_alter_pct:.0f} %)'}.".replace(".", ","),
@@ -6885,7 +7704,7 @@ def main() -> None:
         st.markdown(
             _step_html(
                 f"Methode B: Realistischer Block-Bootstrap von Alter {boot_start_alter} bis Alter {boot_end_alter} ({int(boot_renten_alter) - int(boot_start_alter)} J. Anspar + {int(boot_end_alter) - int(boot_renten_alter)} J. Entnahme)",
-                f"<b>Aktiver Umschichtungsplan:</b> {plan_txt}<br>"
+                f"<b>Auszahlungsform:</b> {ausz_txt}<br><b>Aktiver Umschichtungsplan:</b> {plan_txt}<br>"
                 f"<b>Bootstrap-Motor (Punkt 1 links):</b> {boot_n_pfade} Pfade | "
                 f"<b>{'Stationärer zirkulärer Bootstrap' if boot_stationaer else 'Zirkulärer Fix-Block-Bootstrap'}</b> (Ø {boot_block_m} M., Regime-Kopplung: <b>{'Aktiv' if boot_regime_kopplung else 'Aus'}</b>) | "
                 f"Drift-Dämpfung: <b>-{_fmt_num(boot_drift_daempfung_pct, 2)} % p.a.</b> (Start-CAPE 10 J.: <b>-{_fmt_num(boot_startbew_pct, 2)} %</b>) | "
@@ -6975,7 +7794,7 @@ def main() -> None:
         st.markdown(
             _step_html(
                 "Vorwärts- und Rückwärtsrechnung getrennt für Methode A und Methode B",
-                f"<b>Aktiver Gleitpfad:</b> {plan_txt}<br>"
+                f"<b>Auszahlungsform:</b> {ausz_txt}<br><b>Aktiver Gleitpfad:</b> {plan_txt}<br>"
                 f"Anspardauer (bis 75 Jahre in Methode B), Entnahmedauer (bis 65 Jahre) und maximale "
                 f"Pleitewahrscheinlichkeit (ab 0 Prozent in 1-Prozent-Schritten über bis zu 100 Pfade) sind frei einstellbar. "
                 f"Änderungen hier laufen isoliert und lösen erst per Klick auf den Start-Button eine neue Berechnung aus.",
@@ -7074,7 +7893,7 @@ def main() -> None:
         calc_sig_now = (
             float(calc_aktuelle_sparrate), float(calc_wunsch_rente), float(calc_max_pleite),
             int(calc_roll_anspar), int(calc_roll_entn), int(calc_boot_anspar), int(calc_boot_entn),
-            int(boot_renten_alter), makro, steuer, kosten, allokation, kalibrierung,
+            int(boot_renten_alter), makro, steuer, kosten, allokation, kalibrierung, auszahlung,
             int(boot_block_m), int(boot_n_pfade), int(boot_seed),
         )
 
@@ -7085,6 +7904,7 @@ def main() -> None:
                         "rollierend", STRATEGIEN_REIHENFOLGE, float(calc_aktuelle_sparrate), float(calc_wunsch_rente),
                         float(calc_max_pleite), kurse_m, int(calc_roll_anspar), int(calc_roll_entn),
                         int(boot_renten_alter), makro, steuer, kosten, allokation, kalibrierung,
+                        auszahlung=auszahlung,
                     )
                     roll_calc_err = None
                 except ValueError as exc:
@@ -7096,15 +7916,16 @@ def main() -> None:
                     float(calc_max_pleite), kurse_m, int(calc_boot_anspar), int(calc_boot_entn),
                     int(boot_renten_alter), makro, steuer, kosten, allokation, kalibrierung,
                     block_monate=int(boot_block_m), n_boot_pfade=int(boot_n_pfade), seed=int(boot_seed),
+                    auszahlung=auszahlung,
                 )
-                st.session_state["calc_results_v14"] = {
+                st.session_state["calc_results_v15"] = {
                     "sig": calc_sig_now,
                     "roll": res_calc_roll,
                     "roll_err": roll_calc_err,
                     "boot": res_calc_boot,
                 }
 
-        saved_calc = st.session_state.get("calc_results_v14")
+        saved_calc = st.session_state.get("calc_results_v15")
         if saved_calc is not None:
             if saved_calc["sig"] != calc_sig_now:
                 st.info("Hinweis: Du hast seit der letzten Berechnung Parameter geändert. Klicke oben erneut auf den Start-Button, um die Grafiken und Tabellen zu aktualisieren.")
@@ -7241,7 +8062,7 @@ def main() -> None:
         dossier_sens = _c_dossier_sens(
             det_rendite_pct / 100.0, det_anspar_j, det_entn_j,
             float(start_budget_real), float(ziel_entnahme_real), int(boot_renten_alter),
-            makro, steuer, kosten, allokation,
+            makro, steuer, kosten, allokation, auszahlung,
         )
         p_tabs = st.tabs(STRATEGIEN_REIHENFOLGE)
         for p_tab, p_name in zip(p_tabs, STRATEGIEN_REIHENFOLGE):
@@ -7256,10 +8077,15 @@ def main() -> None:
     # REITER 6: METHODIK, ABWÄHLBARE REALISMUS-MODULE & LIMITATIONEN (HTML-UMBRUCH!)
     # =========================================================================
     with tab_docs:
-        st.header("1. Abwählbare Realismus-Module (Punkt 4 der Seitenleiste)")
+        st.header("1. Auszahlungsform (Leibrente) und abwählbare Realismus-Module")
         render_doc_table(
             ["Modul", "Aktueller Status", "Wirkungsweise im Programmcode"],
             [
+                (
+                    "Ewige Rente (Leibrente & Kombi-Verrentung)",
+                    ausz_badge_txt,
+                    "Verrentbare Produkte (AV-Depot, Nettopolice, HARF22 sowie AV-Kern im Hybrid) können ab Rentenbeginn oder ab einem wählbaren späteren Zielalter (Kombi) lebenslang verrentet werden. Dabei greifen § 22 EStG (Ertragsanteil bis Alter 97), jährliche Rentendynamik, optionale Rentengarantiezeit und aktuarielle Rentenfaktor-Anpassung.",
+                ),
                 (
                     "Dynamische Zins-, Inflations- und Dividendenzyklen",
                     "Aktiv" if dyn_makro_aktiv else "Abgewählt",
@@ -7294,7 +8120,7 @@ def main() -> None:
             ["Bereich", "Verbleibende Vereinfachung"],
             [
                 ("Währungsrisiko zwischen US-Dollar und Euro", "In Methode B optional über einen realistischen EUR/USD-Prozess modelliert; in Methode A (exakte historische Fenster) notiert die Ursprungsdatei unverändert in US-Dollar."),
-                ("Keine individuellen Sterbetafeln", "Die Auszahlphase läuft bis zum eingestellten Endalter ohne individuelle Sterbewahrscheinlichkeiten."),
+                ("Kohorten-Überlebenskurve statt Individual-Risiko", "Für den Break-even- und Erwartungsnutzen-Vergleich (Reiter 1, Abschnitt 6) sowie die aktuarielle Rentenfaktor-Anpassung nutzt das Modell eine stilisierte Unisex-Überlebenskurve (angelehnt an Destatis/DAV-Kohorte ~2000); gesundheitliche Individualrisiken sind nicht abgebildet."),
                 ("Vereinfachte gesetzliche Rente", "Sonstiges Alterseinkommen dient nur zur korrekten Einordnung in den Einkommensteuertarif (§ 32a EStG), wird aber nicht als separate Auszahlungsquelle im Kapitalstock geführt."),
                 ("Einzelnes ETF-Wertpapier ohne Teildepot-Trick", "Im freien ETF-Depot wird strikt First-In, First-Out auf einem einzigen Fonds gerechnet; reale steuerliche Optimierungen über mehrere ETFs sind nicht modelliert."),
             ],
